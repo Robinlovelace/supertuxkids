@@ -38,6 +38,7 @@ class ConfettiPatchState:
 
 
 var enabled: bool = true
+var boost_pads_enabled: bool = true
 var allowed_powerups: Array[SimConstants.PowerupType] = []
 var item_pads: Array[ItemPadState] = []
 var confetti_patches: Array[ConfettiPatchState] = []
@@ -61,6 +62,7 @@ func set_allowed_powerups(types: Array[SimConstants.PowerupType]) -> void:
 
 
 func setup_from_track(track: TrackData) -> void:
+	allowed_powerups.clear()
 	item_pads.clear()
 	confetti_patches.clear()
 	_next_patch_id = 1
@@ -288,7 +290,7 @@ func step(
 					break
 
 	# 4. Boost chevron pads (+25% speed for 1.0 s)
-	if track != null:
+	if boost_pads_enabled and track != null:
 		var boost_pads: Array[TrackData.PadDef] = track.get_boost_pads()
 		for kart: KartPhysics.KartState in karts:
 			for bpad: TrackData.PadDef in boost_pads:

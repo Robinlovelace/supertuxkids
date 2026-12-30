@@ -85,7 +85,21 @@ var _elapsed_s: float = 0.0
 var _fps_smoothed: float = 60.0
 var _frame_ms_smoothed: float = 16.67
 var _lan_ui_refresh_accum: float = 0.0
+var _lan_results_keepalive_accum: float = 0.0
 var _subsystems_initialized: bool = false
+
+# Client-side LAN SFX diff tracker (used when snapshots do not emit world.events)
+var _lan_client_sfx_init: bool = false
+var _lan_prev_race_state: int = -1
+var _lan_prev_cd_digit: int = 0
+var _lan_prev_lap: int = 1
+var _lan_prev_cps: int = 0
+var _lan_prev_held_pu: int = 0
+var _lan_prev_turbo: float = 0.0
+var _lan_prev_bubble: float = 0.0
+var _lan_prev_confetti: float = 0.0
+var _lan_prev_magnet: float = 0.0
+var _lan_prev_boost: float = 0.0
 
 # CLI modes
 var _smoke_test_active: bool = false
@@ -118,14 +132,29 @@ func _ready() -> void:
 		enter_title()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if lan_multiplayer != null:
+			lan_multiplayer.leave(false)
+			lan_multiplayer.stop_discovery()
+		_shutdown_audio()
+
+
 func _exit_tree() -> void:
 	if t12_input != null:
 		t12_input.unbind_godot_hotplug()
 	if lan_multiplayer != null:
 		lan_multiplayer.leave(false)
 		lan_multiplayer.stop_discovery()
+	_shutdown_audio()
+
+
+func _shutdown_audio() -> void:
 	if sound_synth != null:
-		sound_synth.stop_motor()
+		if sound_synth.has_method("shutdown"):
+			sound_synth.call("shutdown")
+		else:
+			sound_synth.stop_motor()
 
 
 func _input(event: InputEvent) -> void:
@@ -184,10 +213,29 @@ func _physics_process(delta: float) -> void:
 			_step_playing_lan(dt)
 		AppState.PAUSED:
 			if _resume_play_state == AppState.PLAYING_LAN:
-				lan_multiplayer.poll(dt)
+				if lan_multiplayer.role == LanMultiplayer.Role.CLIENT:
+					var neutral := T12Input.ControlFrame.new()
+					lan_multiplayer.send_control_frame(neutral, dt)
+					lan_multiplayer.poll(dt, world)
+					if world.race_state == SimConstants.RaceState.FINISHED:
+						sound_synth.stop_motor()
+						hud_overlay.reset_touch_state()
+						hud_overlay.visible = false
+						state = AppState.RESULTS
+						menu_ui.show_screen("results", _build_race_results_context())
+				else:
+					lan_multiplayer.poll(dt)
 		AppState.RESULTS:
 			if _resume_play_state == AppState.PLAYING_LAN:
 				lan_multiplayer.poll(dt)
+				if lan_multiplayer.role == LanMultiplayer.Role.HOST:
+					if lan_multiplayer.has_method("host_broadcast_results_keepalive"):
+						lan_multiplayer.call("host_broadcast_results_keepalive", world, dt)
+					else:
+						_lan_results_keepalive_accum += dt
+						if _lan_results_keepalive_accum >= 0.2:
+							_lan_results_keepalive_accum = 0.0
+							lan_multiplayer.broadcast_snapshot(world)
 
 	if _smoke_test_active:
 		_tick_smoke_test()
@@ -275,6 +323,7 @@ func _connect_signals() -> void:
 	menu_ui.calibration_action.connect(_on_calibration_action)
 	menu_ui.lan_host_requested.connect(_on_lan_host_requested)
 	menu_ui.lan_join_requested.connect(_on_lan_join_requested)
+	menu_ui.lan_lobby_config_changed.connect(_on_lan_lobby_config_changed)
 	menu_ui.lan_start_match.connect(_on_lan_start_match)
 	menu_ui.lan_leave.connect(_on_lan_leave)
 	menu_ui.resume_requested.connect(_on_resume_requested)
@@ -420,6 +469,9 @@ func enter_title() -> void:
 
 
 func open_lesson_picker() -> void:
+	if lan_multiplayer.role != LanMultiplayer.Role.IDLE:
+		lan_multiplayer.leave(true)
+	lan_multiplayer.stop_discovery()
 	if not _attract_active:
 		_setup_attract_mode()
 	hud_overlay.visible = false
@@ -432,6 +484,9 @@ func open_lesson_picker() -> void:
 
 
 func open_race_setup(party_mode: bool = false) -> void:
+	if lan_multiplayer.role != LanMultiplayer.Role.IDLE:
+		lan_multiplayer.leave(true)
+	lan_multiplayer.stop_discovery()
 	if not _attract_active:
 		_setup_attract_mode()
 	hud_overlay.visible = false
@@ -440,10 +495,15 @@ func open_race_setup(party_mode: bool = false) -> void:
 	menu_ui.show_screen("race_setup", {
 		"party_mode": party_mode,
 		"parent_settings": parent_settings,
+		"connected_hid_count": t12_input.get_connected_device_list().size(),
+		"touch_active": is_touch_mode_active(),
 	})
 
 
 func open_parent_corner() -> void:
+	if lan_multiplayer.role != LanMultiplayer.Role.IDLE:
+		lan_multiplayer.leave(true)
+	lan_multiplayer.stop_discovery()
 	if not _attract_active:
 		_setup_attract_mode()
 	hud_overlay.visible = false
@@ -558,6 +618,9 @@ func pause_game() -> void:
 	state = AppState.PAUSED
 	hud_overlay.reset_touch_state()
 	sound_synth.stop_motor()
+	if _resume_play_state == AppState.PLAYING_LAN and lan_multiplayer.role == LanMultiplayer.Role.CLIENT:
+		var neutral := T12Input.ControlFrame.new()
+		lan_multiplayer.send_control_frame(neutral, LanMultiplayer.INPUT_SEND_INTERVAL_SEC)
 	menu_ui.show_screen("pause", _build_pause_context())
 
 
@@ -576,7 +639,7 @@ func restart_current_session() -> void:
 	elif _resume_play_state == AppState.PLAYING_LAN:
 		if lan_multiplayer.role == LanMultiplayer.Role.HOST:
 			lan_multiplayer.host_start_match(world, true)
-		else:
+		elif state == AppState.PAUSED:
 			resume_game()
 	else:
 		start_race_session(_last_race_config, true)
@@ -761,7 +824,16 @@ func _step_attract_mode(dt: float) -> void:
 
 func _step_calibration(dt: float) -> void:
 	var devices: Array[Dictionary] = t12_input.refresh_devices()
-	if _selected_cal_device_id < 0 and not devices.is_empty():
+	if _selected_cal_device_id >= 0:
+		var still_connected: bool = false
+		for d: Dictionary in devices:
+			if int(d.get("id", -1)) == _selected_cal_device_id:
+				still_connected = true
+				break
+		if not still_connected:
+			_selected_cal_device_id = _pick_default_calibration_device(devices)
+			_restart_wizard_for_device(_selected_cal_device_id, devices)
+	elif not devices.is_empty():
 		_selected_cal_device_id = _pick_default_calibration_device(devices)
 		_restart_wizard_for_device(_selected_cal_device_id, devices)
 
@@ -781,7 +853,6 @@ func _pipe_touch_into_input() -> void:
 			bool(ts.get("steer_active", false)),
 			float(ts.get("steer", 0.0))
 		)
-		t12_input.set_touch_powerup(bool(ts.get("powerup_pressed", false)))
 	else:
 		t12_input.set_touch_state(false, 0.0, false, 0.0)
 		t12_input.set_touch_powerup(false)
@@ -883,13 +954,18 @@ func _step_playing_lan(dt: float) -> void:
 			_ensure_track_built(world.track, true)
 			camera_rig.set_track(world.track)
 			camera_rig.snap_to_target(world.karts, maxi(lan_multiplayer.local_kart_id, 0))
+		var had_events: bool = not world.peek_events().is_empty()
 		_consume_all_audio_events(false)
+		_sync_or_synthesize_lan_client_sfx(not had_events)
 	else:
 		# Fallback if disconnected mid-race
 		open_lan_lobby()
 		return
 
 	if world.race_state == SimConstants.RaceState.FINISHED:
+		if is_host:
+			lan_multiplayer.broadcast_snapshot(world)
+			_lan_results_keepalive_accum = 0.0
 		sound_synth.stop_motor()
 		hud_overlay.reset_touch_state()
 		hud_overlay.visible = false
@@ -998,6 +1074,11 @@ func _sync_state_from_menu() -> void:
 	if prev == AppState.LAN_LOBBY and mapped != AppState.PLAYING_LAN:
 		lan_multiplayer.stop_discovery()
 
+	if mapped == AppState.TITLE or mapped == AppState.LESSON_PICKER or mapped == AppState.RACE_SETUP or mapped == AppState.PARENT_CORNER:
+		if lan_multiplayer.role != LanMultiplayer.Role.IDLE:
+			lan_multiplayer.leave(true)
+		lan_multiplayer.stop_discovery()
+
 	if mapped == AppState.LAN_LOBBY:
 		_enter_lan_lobby_network()
 		menu_ui.update_lan_lobby(lan_multiplayer.get_lobby_state())
@@ -1005,7 +1086,11 @@ func _sync_state_from_menu() -> void:
 		if not _attract_active:
 			_setup_attract_mode()
 		_refresh_title_controller_status()
-	elif mapped == AppState.LESSON_PICKER or mapped == AppState.RACE_SETUP or mapped == AppState.PARENT_CORNER:
+	elif mapped == AppState.RACE_SETUP:
+		if not _attract_active:
+			_setup_attract_mode()
+		_refresh_race_setup_controller_note()
+	elif mapped == AppState.LESSON_PICKER or mapped == AppState.PARENT_CORNER:
 		if not _attract_active:
 			_setup_attract_mode()
 
@@ -1062,14 +1147,20 @@ func _push_calibration_ui() -> void:
 func _on_calibration_action(action: String, payload: Dictionary) -> void:
 	var devices: Array[Dictionary] = t12_input.refresh_devices()
 	match action:
+		"back":
+			_on_close_calibration()
+			return
 		"restart":
 			_restart_wizard_for_device(_selected_cal_device_id, devices)
 		"next":
-			# MenuUI already advanced wizard if it held a reference; ensure sync
-			if calibration_wizard.step == CalibrationWizard.Step.STIR_CIRCLES:
-				calibration_wizard.confirm_step(true)
-			elif calibration_wizard.step < CalibrationWizard.Step.TEST_DRIVE:
-				calibration_wizard.apply_to_profile()
+			if _selected_cal_device_id >= 0:
+				if calibration_wizard.step == CalibrationWizard.Step.STIR_CIRCLES:
+					calibration_wizard.confirm_step(true)
+				elif calibration_wizard.step < CalibrationWizard.Step.TEST_DRIVE:
+					_skip_calibration_to_test_drive()
+		"skip":
+			if _selected_cal_device_id >= 0 and calibration_wizard.step < CalibrationWizard.Step.TEST_DRIVE:
+				_skip_calibration_to_test_drive()
 		"select_device":
 			var dev_id: int = int(payload.get("device_id", -1))
 			if dev_id >= 0:
@@ -1078,7 +1169,22 @@ func _on_calibration_action(action: String, payload: Dictionary) -> void:
 	menu_ui.update_calibration(calibration_wizard, devices, _selected_cal_device_id)
 
 
+func _skip_calibration_to_test_drive() -> void:
+	if calibration_wizard.has_method("skip_to_test_drive"):
+		calibration_wizard.call("skip_to_test_drive")
+	else:
+		calibration_wizard.apply_to_profile()
+		calibration_wizard.step = CalibrationWizard.Step.TEST_DRIVE
+		calibration_wizard.progress = 1.0
+		calibration_wizard.title_text = "Step 4 of 4: Test Drive"
+		calibration_wizard.status_text = "Using default stick mapping! Test your sticks before saving."
+
+
 func _on_save_calibration(profile_dict: Dictionary) -> void:
+	if _selected_cal_device_id < 0:
+		_on_close_calibration()
+		return
+
 	var profile: T12Input.T12Profile = null
 	if calibration_wizard != null and calibration_wizard.built_profile != null:
 		profile = calibration_wizard.apply_to_profile()
@@ -1088,10 +1194,7 @@ func _on_save_calibration(profile_dict: Dictionary) -> void:
 		profile = T12Input.T12Profile.make_preset(T12Input.Preset.T12_TWIN_STICK, "T12 Calibrated")
 
 	t12_input.store_profile(profile)
-	if _selected_cal_device_id >= 0:
-		t12_input.assign_slot(0, profile.preset, _selected_cal_device_id, profile, true)
-	else:
-		t12_input.set_slot_profile(0, profile)
+	t12_input.assign_slot(0, profile.preset, _selected_cal_device_id, profile, true)
 	t12_input.save_profiles(profiles_path)
 	sound_synth.play_sfx("checkpoint_ding")
 
@@ -1123,6 +1226,19 @@ func _on_lan_join_requested(ip: String, port: int, player_name: String) -> void:
 	var err: Error = lan_multiplayer.join_room(ip, port, player_name)
 	if err == OK:
 		sound_synth.play_sfx("ui_click")
+	menu_ui.update_lan_lobby(lan_multiplayer.get_lobby_state())
+
+
+func _on_lan_lobby_config_changed(track_id: String, governor_idx: int) -> void:
+	if lan_multiplayer.role != LanMultiplayer.Role.HOST:
+		return
+	var clamped_gov: int = clampi(governor_idx, 0, get_speed_cap_ceiling())
+	lan_multiplayer.set_host_lobby_config(
+		track_id,
+		clamped_gov,
+		lan_multiplayer.target_laps,
+		lan_multiplayer.ai_fill_count
+	)
 	menu_ui.update_lan_lobby(lan_multiplayer.get_lobby_state())
 
 
@@ -1187,14 +1303,63 @@ func _on_hud_touch_pause_pressed() -> void:
 		pause_game()
 
 
-func _on_joypad_connected(_device_id: int, _device_name: String, _is_rc_tx: bool) -> void:
-	if not is_playing_state():
+func _on_joypad_connected(device_id: int, _device_name: String, _is_rc_tx: bool) -> void:
+	if is_playing_state():
+		var local_humans: int = _count_local_human_karts()
+		if state == AppState.PLAYING_LESSON or state == AppState.PLAYING_LAN or local_humans <= 1:
+			if t12_input.has_method("try_hotplug_bind_primary"):
+				t12_input.call("try_hotplug_bind_primary", device_id)
+			else:
+				_fallback_hotplug_bind_primary(device_id)
+	else:
 		t12_input.auto_assign_slots(1, is_touch_mode_active())
 	_refresh_title_controller_status()
+	_refresh_race_setup_controller_note()
 
 
-func _on_joypad_disconnected(_device_id: int, _device_name: String) -> void:
+func _on_joypad_disconnected(device_id: int, _device_name: String) -> void:
+	if state == AppState.CALIBRATION and device_id == _selected_cal_device_id:
+		var devices: Array[Dictionary] = t12_input.refresh_devices()
+		_selected_cal_device_id = _pick_default_calibration_device(devices)
+		_restart_wizard_for_device(_selected_cal_device_id, devices)
+		menu_ui.update_calibration(calibration_wizard, devices, _selected_cal_device_id)
 	_refresh_title_controller_status()
+	_refresh_race_setup_controller_note()
+
+
+func _count_local_human_karts() -> int:
+	if world == null:
+		return 1
+	var cnt: int = 0
+	for k: KartPhysics.KartState in world.karts:
+		if k.control_type == SimConstants.ControlType.HUMAN:
+			cnt += 1
+	return maxi(cnt, 1)
+
+
+func _fallback_hotplug_bind_primary(device_id: int) -> void:
+	var slot0: T12Input.PlayerSlot = t12_input.get_slot(0)
+	if slot0 == null:
+		return
+	if slot0.preset != T12Input.Preset.KEYBOARD_P1 and slot0.preset != T12Input.Preset.TOUCH_TWIN_STICK and slot0.preset != T12Input.Preset.NONE:
+		return
+	var devices: Array[Dictionary] = t12_input.refresh_devices()
+	for d: Dictionary in devices:
+		if int(d.get("id", -1)) == device_id:
+			var dname: String = String(d.get("name", "Controller"))
+			var dguid: String = String(d.get("guid", ""))
+			var saved: T12Input.T12Profile = t12_input.find_profile(dname, dguid)
+			var chosen_preset: int = saved.preset if saved != null else int(d.get("preset_suggested", T12Input.Preset.STANDARD_GAMEPAD))
+			t12_input.assign_slot(0, chosen_preset, device_id, saved)
+			return
+
+
+func _refresh_race_setup_controller_note() -> void:
+	if menu_ui != null:
+		menu_ui.update_race_setup_devices(
+			t12_input.get_connected_device_list().size(),
+			is_touch_mode_active()
+		)
 
 
 func _refresh_title_controller_status() -> void:
@@ -1273,11 +1438,17 @@ func _on_lan_match_started(config: Dictionary) -> void:
 
 	state = AppState.PLAYING_LAN
 	_resume_play_state = AppState.PLAYING_LAN
+	_lan_results_keepalive_accum = 0.0
+	_lan_client_sfx_init = false
 	sync_visuals_and_audio(0.0)
 
 
 func _on_lan_disconnected(reason: String) -> void:
-	if state == AppState.PLAYING_LAN:
+	var in_lan_session: bool = (
+		state == AppState.PLAYING_LAN
+		or ((state == AppState.PAUSED or state == AppState.RESULTS) and _resume_play_state == AppState.PLAYING_LAN)
+	)
+	if in_lan_session:
 		sound_synth.stop_motor()
 		hud_overlay.reset_touch_state()
 		hud_overlay.visible = false
@@ -1285,6 +1456,65 @@ func _on_lan_disconnected(reason: String) -> void:
 	var lobby: Dictionary = lan_multiplayer.get_lobby_state()
 	lobby["status_text"] = "Disconnected: %s" % reason
 	menu_ui.update_lan_lobby(lobby)
+
+
+func _sync_or_synthesize_lan_client_sfx(should_play: bool) -> void:
+	var local_idx: int = maxi(lan_multiplayer.local_kart_id, 0)
+	var pk: KartPhysics.KartState = world.get_kart(local_idx)
+	if pk == null:
+		return
+	var cur_state: int = int(world.race_state)
+	var cur_cd: int = clampi(int(ceil(world.countdown_timer)), 1, 3) if world.race_state == SimConstants.RaceState.COUNTDOWN else 0
+	var cur_held: int = int(pk.held_powerup)
+
+	if not _lan_client_sfx_init:
+		_lan_client_sfx_init = true
+		_lan_prev_race_state = cur_state
+		_lan_prev_cd_digit = cur_cd
+		_lan_prev_lap = pk.lap
+		_lan_prev_cps = pk.checkpoints_cleared
+		_lan_prev_held_pu = cur_held
+		_lan_prev_turbo = pk.turbo_timer
+		_lan_prev_bubble = pk.bubble_timer
+		_lan_prev_confetti = pk.confetti_slow_timer
+		_lan_prev_magnet = pk.magnet_timer
+		_lan_prev_boost = pk.boost_pad_timer
+		return
+
+	if should_play:
+		if cur_state == int(SimConstants.RaceState.COUNTDOWN) and cur_cd != _lan_prev_cd_digit and cur_cd > 0:
+			sound_synth.play_sfx("countdown_beep")
+		elif _lan_prev_race_state == int(SimConstants.RaceState.COUNTDOWN) and cur_state == int(SimConstants.RaceState.RACING):
+			sound_synth.play_sfx("countdown_go")
+		if cur_state == int(SimConstants.RaceState.FINISHED) and _lan_prev_race_state != cur_state:
+			sound_synth.play_sfx("race_finish")
+		elif pk.lap > _lan_prev_lap:
+			sound_synth.play_sfx("lap_complete")
+		elif pk.checkpoints_cleared > _lan_prev_cps:
+			sound_synth.play_sfx("checkpoint_ding")
+		if cur_held != int(SimConstants.PowerupType.NONE) and _lan_prev_held_pu == int(SimConstants.PowerupType.NONE):
+			sound_synth.play_sfx("star_collect")
+		if pk.turbo_timer > _lan_prev_turbo + 0.2:
+			sound_synth.play_sfx("turbo_whoosh")
+		if pk.bubble_timer > _lan_prev_bubble + 0.2:
+			sound_synth.play_sfx("bubble_pop")
+		if pk.confetti_slow_timer > _lan_prev_confetti + 0.2:
+			sound_synth.play_sfx("confetti_burst")
+		if pk.magnet_timer > _lan_prev_magnet + 0.2:
+			sound_synth.play_sfx("magnet_hum")
+		if pk.boost_pad_timer > _lan_prev_boost + 0.2:
+			sound_synth.play_sfx("boost_pad")
+
+	_lan_prev_race_state = cur_state
+	_lan_prev_cd_digit = cur_cd
+	_lan_prev_lap = pk.lap
+	_lan_prev_cps = pk.checkpoints_cleared
+	_lan_prev_held_pu = cur_held
+	_lan_prev_turbo = pk.turbo_timer
+	_lan_prev_bubble = pk.bubble_timer
+	_lan_prev_confetti = pk.confetti_slow_timer
+	_lan_prev_magnet = pk.magnet_timer
+	_lan_prev_boost = pk.boost_pad_timer
 
 
 # ==============================================================================
@@ -1347,15 +1577,19 @@ func _build_pause_context() -> Dictionary:
 	return {
 		"subtitle": sub,
 		"camera_name": camera_rig.get_mode_name(),
+		"is_lan_client": (_resume_play_state == AppState.PLAYING_LAN and lan_multiplayer.role == LanMultiplayer.Role.CLIENT),
 	}
 
 
 func _build_race_results_context() -> Dictionary:
+	var is_lan: bool = (_resume_play_state == AppState.PLAYING_LAN and lan_multiplayer.role != LanMultiplayer.Role.IDLE)
 	return {
 		"mode": "race",
 		"track_name": world.track.display_name if world.track != null else "Backyard Oval",
 		"standings": world.get_standings(),
 		"progress": lesson_manager.get_progress_summary(),
+		"is_lan": is_lan,
+		"is_lan_client": (is_lan and lan_multiplayer.role == LanMultiplayer.Role.CLIENT),
 	}
 
 
@@ -1417,6 +1651,7 @@ func _tick_smoke_test() -> void:
 				camera_rig.get_mode_name(),
 				SimConstants.governor_pct(world.governor_index),
 			])
+			_shutdown_audio()
 			get_tree().quit(0)
 		else:
 			push_error("SMOKE_TEST_FAILED frames=%d moved=%.2f cam_ok=%s gov_ok=%s" % [
@@ -1425,6 +1660,7 @@ func _tick_smoke_test() -> void:
 				str(_smoke_cam_switched),
 				str(_smoke_gov_switched),
 			])
+			_shutdown_audio()
 			get_tree().quit(1)
 
 
@@ -1432,6 +1668,7 @@ func _launch_visual_capture(target_dir: String) -> void:
 	var drv_script: Script = load("res://tests/smoke_visual.gd") as Script
 	if drv_script == null:
 		push_error("AppMain: could not load res://tests/smoke_visual.gd")
+		_shutdown_audio()
 		get_tree().quit(1)
 		return
 	_visual_driver = drv_script.new() as Node

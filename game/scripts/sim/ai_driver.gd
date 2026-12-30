@@ -45,19 +45,19 @@ func compute_rubberband_scale(
 		last_rubberband_scale = 1.0
 		return 1.0
 
-	var found_human: bool = false
-	var min_human_prog: float = INF
+	var found_player: bool = false
+	var min_player_prog: float = INF
 	for k: KartPhysics.KartState in all_karts:
-		if k.control_type == SimConstants.ControlType.HUMAN:
-			found_human = true
-			if k.total_race_progress < min_human_prog:
-				min_human_prog = k.total_race_progress
+		if SimConstants.is_player_controlled(k.control_type):
+			found_player = true
+			if k.total_race_progress < min_player_prog:
+				min_player_prog = k.total_race_progress
 
-	if not found_human:
+	if not found_player:
 		last_rubberband_scale = 1.0
 		return 1.0
 
-	var lead_dist: float = (ai_kart.total_race_progress - min_human_prog) * track.total_length
+	var lead_dist: float = (ai_kart.total_race_progress - min_player_prog) * track.total_length
 	var rb: float
 	if lead_dist >= 0.0:
 		var t_ahead: float = clampf(lead_dist / SimConstants.AI_RUBBERBAND_DIST, 0.0, 1.0)

@@ -401,6 +401,9 @@ class PlayerSlot:
 	var prev_powerup: bool = false
 	var prev_camera: bool = false
 	var prev_reset: bool = false
+	var prev_kb_fallback_powerup: bool = false
+	var prev_kb_fallback_camera: bool = false
+	var prev_kb_fallback_reset: bool = false
 	var prev_gov_down: bool = false
 	var prev_gov_up: bool = false
 	var prev_gov_cycle: bool = false
@@ -414,6 +417,9 @@ class PlayerSlot:
 		prev_powerup = false
 		prev_camera = false
 		prev_reset = false
+		prev_kb_fallback_powerup = false
+		prev_kb_fallback_camera = false
+		prev_kb_fallback_reset = false
 		prev_gov_down = false
 		prev_gov_up = false
 		prev_gov_cycle = false
@@ -725,6 +731,7 @@ func _register_detected_device(device_id: int, emit_signals: bool) -> void:
 					slot.profile = saved.clone()
 					slot.preset = saved.preset
 				slot.reset_edges()
+				_prime_slot_aux_governor(slot)
 				reconnected_slot = true
 				break
 
@@ -818,8 +825,51 @@ func assign_slot(
 		slot.device_id = -1
 		slot.profile = custom_profile.clone() if custom_profile != null else T12Profile.make_preset(p_preset)
 
+	_prime_slot_aux_governor(slot)
 	slots_changed.emit()
 	return true
+
+
+func _prime_slot_aux_governor(slot: PlayerSlot) -> void:
+	if slot == null:
+		return
+	if (
+		_is_hid_preset(slot.preset)
+		and slot.device_id >= 0
+		and _is_device_connected(slot.device_id)
+		and slot.profile != null
+		and slot.profile.aux_governor_axis >= 0
+	):
+		var aux_v: float = _get_joy_axis(slot.device_id, slot.profile.aux_governor_axis)
+		slot.last_aux_gov = decode_aux_governor(aux_v, slot.profile.aux_governor_positions)
+	else:
+		slot.last_aux_gov = -1
+
+
+## Hotplug-binds a newly connected controller cleanly to Slot 0 when Slot 0 is
+## currently using KEYBOARD_P1 or TOUCH_TWIN_STICK, priming Aux Ch5 so an unmoved
+## switch cannot override the active lesson/race governor and keeping keyboard fallback.
+func try_hotplug_bind_primary(device_id: int) -> bool:
+	if device_id < 0 or not _is_device_connected(device_id):
+		return false
+	if slots.is_empty():
+		return false
+	var slot0: PlayerSlot = slots[0]
+	if slot0.preset != Preset.KEYBOARD_P1 and slot0.preset != Preset.TOUCH_TWIN_STICK:
+		return false
+	if not connected_devices.has(device_id):
+		refresh_devices()
+	var dev_name: String = _get_joy_name(device_id)
+	var dev_guid: String = _get_joy_guid(device_id)
+	var saved: T12Profile = find_profile(dev_name, dev_guid)
+	var chosen_preset: int = (
+		Preset.T12_TWIN_STICK
+		if is_rc_transmitter_name(dev_name)
+		else Preset.STANDARD_GAMEPAD
+	)
+	if saved != null and _is_hid_preset(saved.preset):
+		chosen_preset = saved.preset
+	return assign_slot(0, chosen_preset, device_id, saved, false)
 
 
 func unassign_slot(slot_idx: int) -> void:
@@ -841,6 +891,7 @@ func set_slot_profile(slot_idx: int, profile: T12Profile) -> bool:
 	slot.profile = profile.clone()
 	slot.preset = profile.preset
 	slot.reset_edges()
+	_prime_slot_aux_governor(slot)
 	slots_changed.emit()
 	return true
 
@@ -1027,6 +1078,7 @@ func load_profiles(path: String = DEFAULT_PROFILES_PATH) -> Error:
 			if match_p != null:
 				slot.profile = match_p.clone()
 				slot.preset = match_p.preset
+				_prime_slot_aux_governor(slot)
 
 	return OK
 
@@ -1322,7 +1374,9 @@ func _poll_hid_slot(
 	if p.aux_governor_axis >= 0:
 		var aux_v: float = _get_joy_axis(dev_id, p.aux_governor_axis)
 		var mapped: int = decode_aux_governor(aux_v, p.aux_governor_positions)
-		if mapped != slot.last_aux_gov:
+		if slot.last_aux_gov < 0:
+			slot.last_aux_gov = mapped
+		elif mapped != slot.last_aux_gov:
 			frame.governor_direct = mapped
 			slot.last_aux_gov = mapped
 
@@ -1405,6 +1459,23 @@ func _merge_keyboard_p1_fallback(
 		frame.steer = condition_axis(kb_s, -1.0, 0.0, 1.0, false, DEFAULT_DEADZONE, DEFAULT_EXPO, s_dr)
 		frame.source_label = "KEYBOARD P1"
 		frame.connected = true
+
+	var kb_pwr_now: bool = _is_key_pressed(KEY_SPACE)
+	if kb_pwr_now:
+		frame.powerup_held = true
+	if kb_pwr_now and not slot.prev_kb_fallback_powerup:
+		frame.powerup_pressed = true
+	slot.prev_kb_fallback_powerup = kb_pwr_now
+
+	var kb_cam_now: bool = _is_key_pressed(KEY_C)
+	if kb_cam_now and not slot.prev_kb_fallback_camera:
+		frame.camera_pressed = true
+	slot.prev_kb_fallback_camera = kb_cam_now
+
+	var kb_rst_now: bool = _is_key_pressed(KEY_R)
+	if kb_rst_now and not slot.prev_kb_fallback_reset:
+		frame.reset_pressed = true
+	slot.prev_kb_fallback_reset = kb_rst_now
 
 	var g_now: bool = _is_key_pressed(KEY_G)
 	if g_now and not slot.prev_gov_cycle:

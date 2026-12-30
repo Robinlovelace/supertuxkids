@@ -34,7 +34,7 @@ Pass game flags after `--`:
 
 - `--ci-fast` disables directional shadow rendering for fast software OpenGL runs under `xvfb-run`.
 - `--smoke-test` boots `game/scenes/main.tscn`, runs 120 deterministic frames in Quick Race, verifies physics movement and camera/governor switching, prints `SMOKE_TEST_OK`, and exits with code 0.
-- `--capture-dir=/abs/path` captures six `1280 x 720` showcase PNG screenshots covering the title screen, Lessons 1 and 3, Sunny Park Courtyard, Toyroom Circuit, and a 4-player power-up race.
+- `--capture-dir=/abs/path` captures eight `1280 x 720` / `1600 x 720` showcase PNG screenshots covering the title screen, Lessons 1, 3, and 5 (garage parking), Sunny Park Courtyard, Toyroom Circuit, a 4-player power-up race, and Android 20:9 multi-touch HUD.
 
 ## RadioMaster and Jumper T12 Controller Setup
 
@@ -44,7 +44,7 @@ SuperKidsKarts supports RadioMaster and Jumper T12 transmitters (EdgeTX and Open
 2. On Linux, install the bundled udev rule once so non-root desktop users can read EdgeTX/OpenTX HID devices without `sudo`:
 
 ```bash
-sudo cp packaging/99-edgetx-t12.rules /etc/udev/rules.d/
+sudo cp packaging/70-edgetx-t12.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
@@ -67,7 +67,7 @@ GODOT_BIN=/path/to/Godot_v4.8-stable_linux.x86_64
 "$GODOT_BIN" --headless --path game -- --smoke-test
 ```
 
-To capture the six `1280 x 720` showcase screenshots on a headless or desktop Linux host:
+To capture the eight showcase screenshots on a headless or desktop Linux host:
 
 ```bash
 xvfb-run -a -s "-screen 0 1280x720x24" \
@@ -113,7 +113,7 @@ See `packaging/README.md` for full setup details, Android signing keystore varia
 
 - `game/` - production Godot 4.8 project (`scenes/main.tscn`, `scripts/{app_main,sim,input,audio,lessons,net,render,ui}`, `tests/`, `export_presets.cfg`)
 - `docs/` - game design (`GAME_DESIGN.md`), subsystem API references (`GAME_API.md`, `INPUT_AUDIO_API.md`, `LESSONS_NET_API.md`, `RENDER_API.md`, `UI_API.md`), spike evaluation, and SuperTuxKart audit
-- `packaging/` - 4-platform build and verification scripts, Linux `99-edgetx-t12.rules` udev rule, desktop entry, and install guide
+- `packaging/` - 4-platform build and verification scripts, Linux `70-edgetx-t12.rules` udev rule, desktop entry, and install guide
 - `spikes/` - the 7 playable engine evaluation prototypes
 - `tests/screenshots/` - generated `1280 x 720` visual showcase screenshots
 - `.github/workflows/` - automated CI and 4-platform release packaging pipeline

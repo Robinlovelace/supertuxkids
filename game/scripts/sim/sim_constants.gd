@@ -164,9 +164,13 @@ const AI_RUBBERBAND_MIN: float = 0.80
 const AI_RUBBERBAND_MAX: float = 1.05
 const AI_RUBBERBAND_DIST: float = 15.0
 
-# Network snapshot protocol header constants
+# Network snapshot protocol header constants (v2: match_epoch + timers + magnet_target_id)
 const SNAPSHOT_MAGIC: int = 0x534B  # "SK"
-const SNAPSHOT_VERSION: int = 1
+const SNAPSHOT_VERSION: int = 2
+const SNAPSHOT_HEADER_BYTES: int = 16
+const SNAPSHOT_KART_BYTES: int = 32
+const SNAPSHOT_MAX_CONFETTI: int = 16
+const SNAPSHOT_MAX_BYTES: int = 1024
 
 
 ## 4 distinct high-contrast toy-box kart palettes (Red, Blue, Yellow, Green)
@@ -216,6 +220,10 @@ static func get_all_kart_palettes() -> Array[Dictionary]:
 	for i: int in range(4):
 		list.append(get_kart_palette(i))
 	return list
+
+
+static func is_player_controlled(control_type: int) -> bool:
+	return control_type == ControlType.HUMAN or control_type == ControlType.REMOTE
 
 
 static func governor_pct(index: int) -> int:

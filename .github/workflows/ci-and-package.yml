@@ -50,10 +50,15 @@ jobs:
           chmod +x ~/.cache/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64
           rm -f /tmp/godot.zip
 
-      - name: Validate packaging scripts and desktop file
+      - name: Validate packaging scripts, udev rules, and desktop file
         run: |
           bash -n packaging/build_all.sh
           bash -n packaging/verify_packages.sh
+          test -f packaging/70-edgetx-t12.rules
+          test ! -e packaging/99-edgetx-t12.rules
+          if command -v udevadm >/dev/null 2>&1 && udevadm verify --help >/dev/null 2>&1; then
+            udevadm verify packaging/70-edgetx-t12.rules
+          fi
           sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
           desktop-file-validate packaging/superkidskarts.desktop
 
@@ -130,35 +135,45 @@ jobs:
           mv /tmp/templates_stage/templates/* ~/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/
           rm -rf /tmp/templates_stage /tmp/templates.tpz
 
-      - name: Prepare Android signing keystore
+      - name: Prepare Android signing keystores
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          KS_PATH="$RUNNER_TEMP/superkidskarts.keystore"
+          DEBUG_KS_PATH="$RUNNER_TEMP/debug.keystore"
+          keytool -genkeypair -noprompt \
+            -keystore "$DEBUG_KS_PATH" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$DEBUG_KS_PATH" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android" >> "$GITHUB_ENV"
+
           if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
-            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            if [[ -z "$ANDROID_KEYSTORE_USER" || -z "$ANDROID_KEYSTORE_PASSWORD" ]]; then
+              echo "Error: ANDROID_KEYSTORE_USER and ANDROID_KEYSTORE_PASSWORD must be set whenever ANDROID_KEYSTORE_BASE64 is configured." >&2
+              exit 1
+            fi
+            RELEASE_KS_PATH="$RUNNER_TEMP/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RELEASE_KS_PATH"
+            keytool -list \
+              -keystore "$RELEASE_KS_PATH" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+              -alias "$ANDROID_KEYSTORE_USER" >/dev/null
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$RELEASE_KS_PATH" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$ANDROID_KEYSTORE_USER" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           else
-            keytool -genkeypair -noprompt \
-              -keystore "$KS_PATH" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$DEBUG_KS_PATH" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android" >> "$GITHUB_ENV"
           fi
-          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KS_PATH" >> "$GITHUB_ENV"
-          echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey" >> "$GITHUB_ENV"
-          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android" >> "$GITHUB_ENV"
 
       - name: Build all 4 platform packages
         run: |
@@ -171,7 +186,7 @@ jobs:
       - name: Verify all 4 platform packages
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
-          ./packaging/verify_packages.sh --platform all
+          ./packaging/verify_packages.sh --platform all --smoke-test
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
@@ -219,14 +234,45 @@ jobs:
           name: superkidskarts-windows-x86_64
           path: dist-win
 
-      - name: Extract and launch headless on Windows
+      - name: Extract and run headless smoke tests on Windows
         shell: pwsh
         run: |
           Expand-Archive -Path dist-win/SuperKidsKarts-windows-x86_64.zip -DestinationPath dist-win/unpacked -Force
           $exe = Get-ChildItem -Path dist-win/unpacked -Recurse -Filter "SuperKidsKarts.exe" | Select-Object -First 1
           if (-not $exe) { throw "SuperKidsKarts.exe not found in zip" }
-          & $exe.FullName --headless --quit
-          if ($LASTEXITCODE -ne 0) { throw "Windows headless launch failed with exit code $LASTEXITCODE" }
+
+          $quitProc = Start-Process -FilePath $exe.FullName -ArgumentList @("--headless", "--quit") -NoNewWindow -PassThru
+          if (-not $quitProc.WaitForExit(30000)) {
+            $quitProc.Kill($true)
+            throw "Windows headless --quit timed out after 30s"
+          }
+          $quitProc.WaitForExit()
+          if ($quitProc.ExitCode -ne 0) {
+            throw "Windows headless --quit failed with exit code $($quitProc.ExitCode)"
+          }
+
+          $smokeOut = Join-Path $env:RUNNER_TEMP "win-smoke-stdout.txt"
+          $smokeErr = Join-Path $env:RUNNER_TEMP "win-smoke-stderr.txt"
+          $smokeProc = Start-Process -FilePath $exe.FullName `
+            -ArgumentList @("--headless", "--", "--smoke-test") `
+            -NoNewWindow -PassThru `
+            -RedirectStandardOutput $smokeOut `
+            -RedirectStandardError $smokeErr
+          if (-not $smokeProc.WaitForExit(45000)) {
+            $smokeProc.Kill($true)
+            throw "Windows headless --smoke-test timed out after 45s"
+          }
+          $smokeProc.WaitForExit()
+          $outText = if (Test-Path $smokeOut) { Get-Content $smokeOut -Raw } else { "" }
+          $errText = if (Test-Path $smokeErr) { Get-Content $smokeErr -Raw } else { "" }
+          if ($outText) { Write-Host $outText }
+          if ($errText) { Write-Host $errText }
+          if ($smokeProc.ExitCode -ne 0) {
+            throw "Windows headless --smoke-test failed with exit code $($smokeProc.ExitCode)"
+          }
+          if ($outText -notmatch "SMOKE_TEST_OK") {
+            throw "Windows headless --smoke-test exited 0 without SMOKE_TEST_OK"
+          }
 
   verify-macos:
     name: Native macOS Bundle & Launch Smoke Test
@@ -239,15 +285,31 @@ jobs:
           name: superkidskarts-macos-universal
           path: dist-mac
 
-      - name: Verify Mach-O universal architectures, ad-hoc sign, and launch headless
+      - name: Verify Mach-O universal architectures, ad-hoc sign, and run headless smoke tests
         run: |
           unzip -q dist-mac/SuperKidsKarts-macOS.zip -d dist-mac/unpacked
           APP="dist-mac/unpacked/SuperKidsKarts.app"
+          BIN="$APP/Contents/MacOS/SuperKidsKarts"
           plutil -lint "$APP/Contents/Info.plist"
-          lipo -info "$APP/Contents/MacOS/SuperKidsKarts"
+          lipo -info "$BIN"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
-          "$APP/Contents/MacOS/SuperKidsKarts" --headless --quit
+          python3 - "$BIN" <<'PY'
+          import subprocess, sys
+          bin_path = sys.argv[1]
+          r1 = subprocess.run([bin_path, "--headless", "--quit"], timeout=30, capture_output=True, text=True)
+          if r1.returncode != 0:
+              print(r1.stdout, r1.stderr, file=sys.stderr)
+              sys.exit(f"macOS --headless --quit failed (rc={r1.returncode})")
+          r2 = subprocess.run([bin_path, "--headless", "--", "--smoke-test"], timeout=45, capture_output=True, text=True)
+          print(r2.stdout)
+          if r2.stderr:
+              print(r2.stderr, file=sys.stderr)
+          if r2.returncode != 0:
+              sys.exit(f"macOS --headless -- --smoke-test failed (rc={r2.returncode})")
+          if "SMOKE_TEST_OK" not in r2.stdout:
+              sys.exit("macOS --headless -- --smoke-test exited 0 without SMOKE_TEST_OK")
+          PY
 
   release:
     name: Publish GitHub Release

@@ -43,6 +43,11 @@ const JOIN_RETRY_INTERVAL_SEC: float = 0.25
 const LOBBY_SYNC_INTERVAL_SEC: float = 0.30
 const MAX_SNAPSHOT_BUFFER: int = 32
 const INPUT_FRAME_BYTES: int = 12
+const MAX_CTRL_PACKET_BYTES: int = 2048
+const MAX_SNAPSHOT_PACKET_BYTES: int = SimConstants.SNAPSHOT_MAX_BYTES
+const MAX_PACKETS_PER_POLL: int = 64
+const MAX_DISCOVERED_ROOMS: int = 16
+const RESULTS_KEEPALIVE_INTERVAL_SEC: float = 0.20
 
 const BEACON_MAGIC: String = "SKK1"
 const CTRL_MAGIC: String = "SKKC"
@@ -105,11 +110,16 @@ class KartSnap:
 	var boost_pad_timer: float = 0.0
 	var roll_rad: float = 0.0
 	var pitch_rad: float = 0.0
+	var lap_timer: float = 0.0
+	var best_lap_time: float = 0.0
+	var finish_time: float = 0.0
+	var magnet_target_id: int = -1
 
 
 class SnapshotSample:
 	extends RefCounted
 	var valid: bool = false
+	var match_epoch: int = 0
 	var sim_tick: int = 0
 	var host_time_s: float = 0.0
 	var recv_time_s: float = 0.0
@@ -188,6 +198,19 @@ var _render_clock_ready: bool = false
 var _last_client_input_tick: int = 0
 var _queued_powerup_edge: bool = false
 var _queued_reset_edge: bool = false
+
+# Match epoch tracking, host world reference (for dropped-peer AI fallback), and results keepalive
+var _host_match_epoch: int = 0
+var _client_match_epoch: int = -1
+var _host_world: RaceWorld = null
+var _results_keepalive_accum: float = 0.0
+
+# Client SFX transition tracking (synthesises audio cues once per authoritative snapshot)
+var _sfx_state_primed: bool = false
+var _sfx_last_snap_tick: int = -1
+var _sfx_prev_race_state: int = -1
+var _sfx_prev_countdown_digit: int = 0
+var _sfx_prev_karts: Dictionary = {}
 
 
 # PacketPeerUDP instances automatically release their OS sockets on RefCounted GC;
@@ -300,10 +323,11 @@ static func unpack_input_frame(data: PackedByteArray) -> Dictionary:
 	}
 
 
-## Parse a binary RaceWorld.pack_snapshot() payload into a SnapshotSample for interpolation.
+## Parse a binary RaceWorld.pack_snapshot() v2 payload into a SnapshotSample for interpolation.
+## Validates ALL bounds, unique kart IDs, and exact packet length before marking sample.valid = true.
 static func parse_snapshot_sample(data: PackedByteArray, p_recv_time_s: float = 0.0) -> SnapshotSample:
 	var sample := SnapshotSample.new()
-	if data.size() < 15:
+	if data.size() < SimConstants.SNAPSHOT_HEADER_BYTES + 4 or data.size() > MAX_SNAPSHOT_PACKET_BYTES:
 		return sample
 
 	var sp := StreamPeerBuffer.new()
@@ -315,6 +339,7 @@ static func parse_snapshot_sample(data: PackedByteArray, p_recv_time_s: float = 
 	if magic != SimConstants.SNAPSHOT_MAGIC or version != SimConstants.SNAPSHOT_VERSION:
 		return sample
 
+	var snap_epoch: int = sp.get_u8()
 	var snap_tick: int = sp.get_u32()
 	var snap_state: int = sp.get_u8()
 	var snap_gov: int = sp.get_u8()
@@ -323,33 +348,39 @@ static func parse_snapshot_sample(data: PackedByteArray, p_recv_time_s: float = 
 	var elapsed_cs: int = sp.get_u16()
 	var kart_count: int = sp.get_u8()
 
-	if kart_count > SimConstants.MAX_KARTS:
+	if snap_state > int(SimConstants.RaceState.TUTORIAL):
 		return sample
-	if data.size() < 15 + kart_count * 25 + 4:
+	if snap_gov >= SimConstants.GOVERNOR_COUNT:
+		return sample
+	if track_idx >= TrackData.TRACK_IDS.size():
+		return sample
+	if kart_count < 1 or kart_count > SimConstants.MAX_KARTS:
 		return sample
 
-	sample.valid = true
-	sample.sim_tick = snap_tick
-	sample.host_time_s = float(snap_tick) * SimConstants.FIXED_DT
-	sample.recv_time_s = p_recv_time_s
-	sample.race_state = clampi(snap_state, 0, 4)
-	sample.governor_index = clampi(snap_gov, 0, SimConstants.GOVERNOR_COUNT - 1)
-	sample.track_id = TrackData.TRACK_IDS[clampi(track_idx, 0, TrackData.TRACK_IDS.size() - 1)]
-	sample.countdown_timer = float(cd_ms) / 1000.0
-	sample.race_elapsed = float(elapsed_cs) / 100.0
-	sample.raw_bytes = data.duplicate()
+	var base_bytes: int = SimConstants.SNAPSHOT_HEADER_BYTES + kart_count * SimConstants.SNAPSHOT_KART_BYTES + 4
+	if data.size() < base_bytes:
+		return sample
 
+	var parsed_karts: Dictionary = {}
+	var parsed_order: Array[int] = []
 	for _i: int in range(kart_count):
+		var kid: int = sp.get_u8()
+		if kid < 0 or kid >= kart_count or parsed_karts.has(kid):
+			return sample
+
 		var ks := KartSnap.new()
-		ks.kart_id = sp.get_u8()
+		ks.kart_id = kid
 		ks.pos = Vector2(float(sp.get_16()) / 100.0, float(sp.get_16()) / 100.0)
 		ks.yaw = float(sp.get_16()) / 10000.0
 		ks.speed = float(sp.get_16()) / 100.0
 		ks.steer_angle = float(sp.get_16()) / 10000.0
 		ks.lap = sp.get_u8()
 		ks.checkpoints_cleared = sp.get_u8()
-		ks.rank = sp.get_u8()
-		ks.held_powerup = clampi(sp.get_u8(), 0, 4)
+		ks.rank = maxi(sp.get_u8(), 1)
+		var held_raw: int = sp.get_u8()
+		if held_raw > int(SimConstants.PowerupType.FRIENDLY_MAGNET):
+			return sample
+		ks.held_powerup = held_raw
 
 		var flags: int = sp.get_u8()
 		ks.finished = (flags & (1 << 0)) != 0
@@ -363,9 +394,41 @@ static func parse_snapshot_sample(data: PackedByteArray, p_recv_time_s: float = 
 		ks.boost_pad_timer = float(sp.get_u8()) / 10.0
 		ks.roll_rad = float(sp.get_16()) / 1000.0
 		ks.pitch_rad = float(sp.get_16()) / 1000.0
+		ks.lap_timer = float(sp.get_u16()) / 100.0
+		ks.best_lap_time = float(sp.get_u16()) / 100.0
+		ks.finish_time = float(sp.get_u16()) / 100.0
+		var mag_tgt: int = sp.get_8()
+		if mag_tgt < -1 or mag_tgt >= kart_count:
+			return sample
+		ks.magnet_target_id = mag_tgt
 
-		sample.karts_by_id[ks.kart_id] = ks
-		sample.kart_order.append(ks.kart_id)
+		parsed_karts[kid] = ks
+		parsed_order.append(kid)
+
+	var pad_count: int = sp.get_u8()
+	var _pad_mask: int = sp.get_u16()
+	if pad_count > 16:
+		return sample
+
+	var conf_count: int = sp.get_u8()
+	if conf_count > SimConstants.SNAPSHOT_MAX_CONFETTI:
+		return sample
+	if data.size() != base_bytes + conf_count * 5:
+		return sample
+
+	sample.valid = true
+	sample.match_epoch = snap_epoch
+	sample.sim_tick = snap_tick
+	sample.host_time_s = float(snap_tick) * SimConstants.FIXED_DT
+	sample.recv_time_s = p_recv_time_s
+	sample.race_state = snap_state
+	sample.governor_index = snap_gov
+	sample.track_id = TrackData.TRACK_IDS[track_idx]
+	sample.countdown_timer = float(cd_ms) / 1000.0
+	sample.race_elapsed = float(elapsed_cs) / 100.0
+	sample.karts_by_id = parsed_karts
+	sample.kart_order = parsed_order
+	sample.raw_bytes = data.duplicate()
 
 	return sample
 
@@ -438,6 +501,9 @@ func start_host(
 	_beacon_accum = BEACON_INTERVAL_SEC  # Broadcast immediately on first poll
 	_snapshot_accum = 0.0
 	_lobby_sync_accum = 0.0
+	_host_match_epoch = 0
+	_host_world = null
+	_results_keepalive_accum = 0.0
 
 	_peers.clear()
 	_addr_to_peer.clear()
@@ -520,11 +586,12 @@ func join_room(
 	if keep_discovery:
 		start_discovery(saved_disc_port)
 
-	if host_ip.strip_edges() == "":
-		last_error = "Host IP address is empty"
+	var clean_ip: String = host_ip.strip_edges()
+	if clean_ip == "" or not clean_ip.is_valid_ip_address():
+		last_error = "Invalid host IP address: '%s'" % clean_ip
 		return ERR_INVALID_PARAMETER
 
-	connected_host_ip = host_ip.strip_edges()
+	connected_host_ip = clean_ip
 	game_port = clampi(p_game_port, 1, 65535)
 	local_player_name = p_player_name if p_player_name != "" else "Player"
 	room_code = p_room_code
@@ -555,6 +622,8 @@ func join_room(
 	_snapshot_buffer.clear()
 	_render_clock_ready = false
 	_render_host_time_s = 0.0
+	_client_match_epoch = -1
+	_reset_client_sfx_tracker()
 	_client_lobby_players.clear()
 
 	_send_client_join_request()
@@ -580,12 +649,23 @@ func host_start_match(world: RaceWorld = null, start_countdown: bool = true) -> 
 	if role != Role.HOST:
 		return {}
 
+	_host_match_epoch = (_host_match_epoch % 255) + 1
+	_results_keepalive_accum = 0.0
+	_host_world = world
+
 	var kart_cfgs: Array[Dictionary] = []
 	var sorted_peers: Array[PeerRecord] = _get_sorted_peers()
 	for idx: int in range(sorted_peers.size()):
 		var p: PeerRecord = sorted_peers[idx]
 		p.kart_id = idx
 		p.palette_index = idx % 4
+		# Clear stale input state from any previous race
+		p.last_input_tick = -1
+		p.latest_input = KartPhysics.KartInput.new()
+		p.pending_powerup = false
+		p.pending_reset = false
+		p.latest_governor_direct = -1
+		p.pending_governor_cycle = false
 		kart_cfgs.append({
 			"name": p.player_name,
 			"control_type": SimConstants.ControlType.HUMAN if p.is_host else SimConstants.ControlType.REMOTE,
@@ -604,14 +684,16 @@ func host_start_match(world: RaceWorld = null, start_countdown: bool = true) -> 
 		var mode: SimConstants.RaceState = SimConstants.RaceState.COUNTDOWN if start_countdown else SimConstants.RaceState.RACING
 		world.setup_race(track_id, kart_cfgs, mode, target_laps)
 		world.set_governor(governor_index)
+		world.match_epoch = _host_match_epoch
 
 	net_state = NetState.IN_RACE
-	_snapshot_accum = SNAPSHOT_SEND_INTERVAL_SEC  # Broadcast initial snapshot promptly
+	_snapshot_accum = 0.0
 
 	var cfg: Dictionary = {
 		"track_id": track_id,
 		"governor_index": governor_index,
 		"laps": target_laps,
+		"match_epoch": _host_match_epoch,
 		"start_countdown": start_countdown,
 		"players": _build_lobby_players_list(),
 		"kart_configs": kart_cfgs,
@@ -621,14 +703,29 @@ func host_start_match(world: RaceWorld = null, start_countdown: bool = true) -> 
 		"track_id": track_id,
 		"governor_index": governor_index,
 		"laps": target_laps,
+		"match_epoch": _host_match_epoch,
 		"players": cfg["players"],
 	})
+	if world != null:
+		broadcast_snapshot(world)
 	match_started.emit(cfg)
 	return cfg
 
 
+## Return an active host room cleanly to LOBBY state between matches so new peers can join.
+func host_return_to_lobby() -> void:
+	if role != Role.HOST:
+		return
+	net_state = NetState.LOBBY
+	_host_world = null
+	_results_keepalive_accum = 0.0
+	_broadcast_lobby_state()
+	lobby_updated.emit(get_lobby_state())
+
+
 ## Host authoritative step: merges host input + remote client inputs, steps RaceWorld,
-## and broadcasts RaceWorld.pack_snapshot() at 25 Hz.
+## flushes immediately on COUNTDOWN->RACING and ->FINISHED transitions, and broadcasts
+## RaceWorld.pack_snapshot() at 25 Hz.
 func host_step_world(
 	world: RaceWorld,
 	host_input: Variant = null,
@@ -636,6 +733,9 @@ func host_step_world(
 ) -> void:
 	if role != Role.HOST or world == null:
 		return
+
+	_host_world = world
+	world.match_epoch = _host_match_epoch
 
 	var inputs_by_id: Dictionary = {}
 	if host_input != null:
@@ -654,12 +754,31 @@ func host_step_world(
 		p.pending_reset = false
 		inputs_by_id[p.kart_id] = inp
 
+	var prev_state: SimConstants.RaceState = world.race_state
 	world.step(inputs_by_id, dt)
 	governor_index = world.governor_index
 
+	var state_transition_flush: bool = (
+		(prev_state == SimConstants.RaceState.COUNTDOWN and world.race_state == SimConstants.RaceState.RACING)
+		or (prev_state != SimConstants.RaceState.FINISHED and world.race_state == SimConstants.RaceState.FINISHED)
+	)
+
 	_snapshot_accum += dt
-	if _snapshot_accum >= SNAPSHOT_SEND_INTERVAL_SEC - 0.0001:
-		_snapshot_accum = fmod(_snapshot_accum, SNAPSHOT_SEND_INTERVAL_SEC)
+	if state_transition_flush or _snapshot_accum >= SNAPSHOT_SEND_INTERVAL_SEC - 0.0001:
+		_snapshot_accum = 0.0 if state_transition_flush else fmod(_snapshot_accum, SNAPSHOT_SEND_INTERVAL_SEC)
+		broadcast_snapshot(world)
+
+
+## Keep broadcasting snapshots at ~5 Hz while host is on the RESULTS screen so clients
+## reliably receive FINISHED state and podium timers even over lossy Wi-Fi.
+func host_broadcast_results_keepalive(world: RaceWorld, dt: float) -> void:
+	if role != Role.HOST or _game_udp == null or world == null:
+		return
+	_host_world = world
+	world.match_epoch = _host_match_epoch
+	_results_keepalive_accum += maxf(dt, 0.0)
+	if _results_keepalive_accum >= RESULTS_KEEPALIVE_INTERVAL_SEC - 0.0001:
+		_results_keepalive_accum = fmod(_results_keepalive_accum, RESULTS_KEEPALIVE_INTERVAL_SEC)
 		broadcast_snapshot(world)
 
 
@@ -807,6 +926,8 @@ func poll(dt: float = SimConstants.FIXED_DT, world: RaceWorld = null) -> void:
 
 	# 2. Host loop
 	if role == Role.HOST:
+		if world != null:
+			_host_world = world
 		_beacon_accum += dt
 		if _beacon_accum >= BEACON_INTERVAL_SEC:
 			_beacon_accum = fmod(_beacon_accum, BEACON_INTERVAL_SEC)
@@ -877,6 +998,10 @@ func leave(notify_peers: bool = true) -> void:
 	_snapshot_buffer.clear()
 	_render_clock_ready = false
 	_render_host_time_s = 0.0
+	_host_world = null
+	_client_match_epoch = -1
+	_results_keepalive_accum = 0.0
+	_reset_client_sfx_tracker()
 
 
 func get_lobby_state() -> Dictionary:
@@ -999,12 +1124,16 @@ func get_interpolated_karts() -> Array[Dictionary]:
 			"confetti_slow_timer": lerpf(ka.confetti_slow_timer, kb.confetti_slow_timer, alpha),
 			"magnet_timer": lerpf(ka.magnet_timer, kb.magnet_timer, alpha),
 			"boost_pad_timer": lerpf(ka.boost_pad_timer, kb.boost_pad_timer, alpha),
+			"lap_timer": lerpf(ka.lap_timer, kb.lap_timer, alpha) if ka.lap == kb.lap else kb.lap_timer,
+			"best_lap_time": disc.best_lap_time,
+			"finish_time": disc.finish_time,
+			"magnet_target_id": disc.magnet_target_id,
 		})
 	return out
 
 
 ## Blend 80 ms interpolated snapshot state directly into a client RaceWorld instance
-## so TrackRenderer, KartRenderer, and HudOverlay render LAN games seamlessly.
+## so TrackRenderer, KartRenderer, HudOverlay, and SoundSynth work seamlessly on LAN clients.
 func apply_interpolated_to_world(world: RaceWorld) -> bool:
 	if world == null or _snapshot_buffer.is_empty():
 		return false
@@ -1012,6 +1141,8 @@ func apply_interpolated_to_world(world: RaceWorld) -> bool:
 	var newest: SnapshotSample = _snapshot_buffer[_snapshot_buffer.size() - 1]
 	if not world.apply_snapshot(newest.raw_bytes):
 		return false
+
+	_synthesise_client_sfx(newest, world)
 
 	var interp_karts: Array[Dictionary] = get_interpolated_karts()
 	for ik: Dictionary in interp_karts:
@@ -1037,6 +1168,10 @@ func apply_interpolated_to_world(world: RaceWorld) -> bool:
 		k.confetti_slow_timer = float(ik["confetti_slow_timer"])
 		k.magnet_timer = float(ik["magnet_timer"])
 		k.boost_pad_timer = float(ik["boost_pad_timer"])
+		k.lap_timer = float(ik["lap_timer"])
+		k.best_lap_time = float(ik["best_lap_time"])
+		k.finish_time = float(ik["finish_time"])
+		k.magnet_target_id = int(ik["magnet_target_id"])
 		k.wheel_spin = fposmod(k.wheel_spin + (k.speed / SimConstants.WHEEL_RADIUS) * SimConstants.FIXED_DT, TAU)
 		k.orientation = KartPhysics.classify_orientation(k.forward_2d(), world.camera_forward_2d)
 
@@ -1060,7 +1195,9 @@ func apply_interpolated_to_world(world: RaceWorld) -> bool:
 
 func _poll_discovery_rx() -> void:
 	var changed: bool = false
-	while _discovery_rx_udp != null and _discovery_rx_udp.get_available_packet_count() > 0:
+	var rx_count: int = 0
+	while _discovery_rx_udp != null and _discovery_rx_udp.get_available_packet_count() > 0 and rx_count < MAX_PACKETS_PER_POLL:
+		rx_count += 1
 		var pkt: PackedByteArray = _discovery_rx_udp.get_packet()
 		var sender_ip: String = _discovery_rx_udp.get_packet_ip()
 		packets_received += 1
@@ -1071,6 +1208,8 @@ func _poll_discovery_rx() -> void:
 		info["last_seen_s"] = _clock_s
 		var key: String = "%s:%d" % [sender_ip, int(info["game_port"])]
 		var is_new: bool = not _discovered_rooms.has(key)
+		if is_new and _discovered_rooms.size() >= MAX_DISCOVERED_ROOMS:
+			continue
 		_discovered_rooms[key] = info
 		changed = true
 		if is_new:
@@ -1093,7 +1232,9 @@ func _poll_discovery_rx() -> void:
 func _poll_host_game_rx() -> void:
 	if _game_udp == null:
 		return
-	while _game_udp != null and _game_udp.get_available_packet_count() > 0:
+	var rx_count: int = 0
+	while _game_udp != null and _game_udp.get_available_packet_count() > 0 and rx_count < MAX_PACKETS_PER_POLL:
+		rx_count += 1
 		var pkt: PackedByteArray = _game_udp.get_packet()
 		var ip: String = _game_udp.get_packet_ip()
 		var port: int = _game_udp.get_packet_port()
@@ -1102,7 +1243,7 @@ func _poll_host_game_rx() -> void:
 		var addr_key: String = "%s:%d" % [ip, port]
 		if pkt.size() == INPUT_FRAME_BYTES:
 			_handle_host_input_packet(addr_key, pkt)
-		elif _is_ctrl_packet(pkt):
+		elif pkt.size() <= MAX_CTRL_PACKET_BYTES and _is_ctrl_packet(pkt):
 			var msg: Dictionary = _decode_ctrl_packet(pkt)
 			if not msg.is_empty():
 				_handle_host_ctrl_packet(ip, port, addr_key, msg)
@@ -1151,6 +1292,9 @@ func _handle_host_ctrl_packet(ip: String, port: int, addr_key: String, msg: Dict
 				peer = _peers[int(_addr_to_peer[addr_key])] as PeerRecord
 				peer.last_seen_s = _clock_s
 			else:
+				if net_state == NetState.IN_RACE:
+					_send_ctrl_to_addr(ip, port, {"type": "JOIN_REJECT", "reason": "Race in progress"})
+					return
 				if _peers.size() >= SimConstants.MAX_KARTS:
 					_send_ctrl_to_addr(ip, port, {"type": "JOIN_REJECT", "reason": "Room is full (4/4)"})
 					return
@@ -1223,6 +1367,15 @@ func _remove_peer(pid: int, reason: String) -> void:
 		return
 	var p: PeerRecord = _peers[pid] as PeerRecord
 	var addr_key: String = "%s:%d" % [p.ip, p.port]
+
+	# Convert any dropped mid-race REMOTE peer's kart on the host to AI so races never stall or freeze
+	if net_state == NetState.IN_RACE and _host_world != null and not p.is_host:
+		var k: KartPhysics.KartState = _host_world.get_kart(p.kart_id)
+		if k != null and k.control_type == SimConstants.ControlType.REMOTE:
+			k.control_type = SimConstants.ControlType.AI
+			if not _host_world.ai_drivers.has(k.kart_id):
+				_host_world.ai_drivers[k.kart_id] = AIDriver.new(k.kart_id, k.kart_id, k.display_name)
+
 	_addr_to_peer.erase(addr_key)
 	_peers.erase(pid)
 	peer_left.emit(pid, reason)
@@ -1233,17 +1386,42 @@ func _remove_peer(pid: int, reason: String) -> void:
 func _poll_client_game_rx() -> void:
 	if _game_udp == null:
 		return
-	while _game_udp != null and _game_udp.get_available_packet_count() > 0:
+	var rx_count: int = 0
+	while _game_udp != null and _game_udp.get_available_packet_count() > 0 and rx_count < MAX_PACKETS_PER_POLL:
+		rx_count += 1
 		var pkt: PackedByteArray = _game_udp.get_packet()
+		var sender_ip: String = _game_udp.get_packet_ip()
+		var sender_port: int = _game_udp.get_packet_port()
 		packets_received += 1
-		_last_host_heard_s = _clock_s
 
-		if _is_ctrl_packet(pkt):
+		# Verify packet actually originated from our connected host before accepting or refreshing heartbeat
+		if not _is_expected_host_sender(sender_ip, sender_port):
+			continue
+
+		if pkt.size() <= MAX_CTRL_PACKET_BYTES and _is_ctrl_packet(pkt):
 			var msg: Dictionary = _decode_ctrl_packet(pkt)
 			if not msg.is_empty():
+				_last_host_heard_s = _clock_s
 				_handle_client_ctrl_packet(msg)
-		elif pkt.size() >= 15:
-			_handle_client_snapshot_packet(pkt)
+		elif pkt.size() >= SimConstants.SNAPSHOT_HEADER_BYTES + 4 and pkt.size() <= MAX_SNAPSHOT_PACKET_BYTES:
+			if _handle_client_snapshot_packet(pkt):
+				_last_host_heard_s = _clock_s
+
+
+func _is_expected_host_sender(sender_ip: String, sender_port: int) -> bool:
+	if sender_port != game_port:
+		return false
+	var norm_sender: String = sender_ip.trim_prefix("::ffff:")
+	var norm_host: String = connected_host_ip.trim_prefix("::ffff:")
+	if norm_sender == norm_host:
+		return true
+	if _is_loopback_ip(norm_sender) and _is_loopback_ip(norm_host):
+		return true
+	return false
+
+
+static func _is_loopback_ip(ip_str: String) -> bool:
+	return ip_str == "127.0.0.1" or ip_str == "::1" or ip_str == "localhost"
 
 
 func _handle_client_ctrl_packet(msg: Dictionary) -> void:
@@ -1280,17 +1458,24 @@ func _handle_client_ctrl_packet(msg: Dictionary) -> void:
 			lobby_updated.emit(get_lobby_state())
 
 		"START_MATCH":
+			var incoming_epoch: int = int(msg.get("match_epoch", -1))
+			if incoming_epoch >= 0 and incoming_epoch == _client_match_epoch and net_state == NetState.IN_RACE and not _snapshot_buffer.is_empty():
+				return
 			track_id = String(msg.get("track_id", track_id))
 			governor_index = clampi(int(msg.get("governor_index", governor_index)), 0, 3)
 			target_laps = maxi(int(msg.get("laps", target_laps)), 1)
 			_apply_client_players_list(msg.get("players", []))
+			if incoming_epoch >= 0:
+				_client_match_epoch = incoming_epoch
 			net_state = NetState.IN_RACE
 			_snapshot_buffer.clear()
 			_render_clock_ready = false
+			_reset_client_sfx_tracker()
 			match_started.emit({
 				"track_id": track_id,
 				"governor_index": governor_index,
 				"laps": target_laps,
+				"match_epoch": _client_match_epoch,
 				"players": _client_lobby_players.duplicate(true),
 			})
 
@@ -1305,20 +1490,41 @@ func _handle_client_ctrl_packet(msg: Dictionary) -> void:
 			disconnected.emit(reason)
 
 
-func _handle_client_snapshot_packet(pkt: PackedByteArray) -> void:
+func _handle_client_snapshot_packet(pkt: PackedByteArray) -> bool:
 	var sample: SnapshotSample = parse_snapshot_sample(pkt, _clock_s)
 	if not sample.valid:
-		return
+		return false
 
 	snapshots_received += 1
+	var epoch_changed: bool = (_client_match_epoch >= 0 and sample.match_epoch != _client_match_epoch)
+	if epoch_changed:
+		# Host started a new match (even if unreliable START_MATCH was dropped):
+		# reset interpolation buffer and notify AppMain cleanly.
+		_client_match_epoch = sample.match_epoch
+		_snapshot_buffer.clear()
+		_render_clock_ready = false
+		_reset_client_sfx_tracker()
+		track_id = sample.track_id
+		governor_index = sample.governor_index
+		net_state = NetState.IN_RACE
+		match_started.emit({
+			"track_id": track_id,
+			"governor_index": governor_index,
+			"laps": target_laps,
+			"match_epoch": _client_match_epoch,
+			"players": _client_lobby_players.duplicate(true),
+		})
+	elif _client_match_epoch < 0:
+		_client_match_epoch = sample.match_epoch
+
 	if net_state == NetState.LOBBY:
 		net_state = NetState.IN_RACE
 
-	# Drop out-of-order stale snapshots older than our newest received tick
+	# Drop out-of-order stale snapshots older than our newest received tick (within same epoch)
 	if not _snapshot_buffer.is_empty():
 		var newest: SnapshotSample = _snapshot_buffer[_snapshot_buffer.size() - 1]
-		if sample.sim_tick <= newest.sim_tick:
-			return
+		if sample.match_epoch == newest.match_epoch and sample.sim_tick <= newest.sim_tick:
+			return true
 
 	_snapshot_buffer.append(sample)
 	while _snapshot_buffer.size() > MAX_SNAPSHOT_BUFFER:
@@ -1327,6 +1533,193 @@ func _handle_client_snapshot_packet(pkt: PackedByteArray) -> void:
 	if not _render_clock_ready:
 		_render_host_time_s = sample.host_time_s - interp_delay_sec
 		_render_clock_ready = true
+
+	return true
+
+
+func _reset_client_sfx_tracker() -> void:
+	_sfx_state_primed = false
+	_sfx_last_snap_tick = -1
+	_sfx_prev_race_state = -1
+	_sfx_prev_countdown_digit = 0
+	_sfx_prev_karts.clear()
+
+
+## Synthesise client-side SFX events into world.events on authoritative snapshot transitions
+## so LAN clients hear countdown ticks/GO, checkpoints, laps, pickups, boosts, and finish fanfares.
+func _synthesise_client_sfx(newest: SnapshotSample, world: RaceWorld) -> void:
+	if newest == null or world == null:
+		return
+	if newest.sim_tick == _sfx_last_snap_tick:
+		return
+	_sfx_last_snap_tick = newest.sim_tick
+
+	var cur_cd_digit: int = int(ceil(newest.countdown_timer)) if newest.race_state == SimConstants.RaceState.COUNTDOWN else 0
+
+	if not _sfx_state_primed:
+		_sfx_state_primed = true
+		_sfx_prev_race_state = newest.race_state
+		_sfx_prev_countdown_digit = cur_cd_digit
+		if newest.race_state == SimConstants.RaceState.COUNTDOWN and cur_cd_digit > 0:
+			world.events.append({
+				"tick": newest.sim_tick,
+				"kind": "countdown_beep",
+				"kart_id": -1,
+				"pos": Vector2.ZERO,
+				"vfx": "countdown_tick",
+				"extra": {"countdown_num": cur_cd_digit},
+			})
+		for kid: int in newest.kart_order:
+			var ks0: KartSnap = newest.karts_by_id.get(kid, null) as KartSnap
+			if ks0 != null:
+				_sfx_prev_karts[kid] = _capture_kart_sfx_state(ks0)
+		return
+
+	# 1. Countdown ticks & GO transition
+	if newest.race_state == SimConstants.RaceState.COUNTDOWN:
+		if cur_cd_digit > 0 and (_sfx_prev_race_state != SimConstants.RaceState.COUNTDOWN or cur_cd_digit < _sfx_prev_countdown_digit):
+			world.events.append({
+				"tick": newest.sim_tick,
+				"kind": "countdown_beep",
+				"kart_id": -1,
+				"pos": Vector2.ZERO,
+				"vfx": "countdown_tick",
+				"extra": {"countdown_num": cur_cd_digit},
+			})
+		_sfx_prev_countdown_digit = cur_cd_digit
+	elif _sfx_prev_race_state == SimConstants.RaceState.COUNTDOWN and newest.race_state == SimConstants.RaceState.RACING:
+		world.events.append({
+			"tick": newest.sim_tick,
+			"kind": "countdown_go",
+			"kart_id": -1,
+			"pos": Vector2.ZERO,
+			"vfx": "countdown_go",
+			"extra": {"countdown_num": 0},
+		})
+		_sfx_prev_countdown_digit = 0
+
+	# 2. Per-kart gameplay transitions (finish, lap, checkpoint, pickup, power-up use, boost pad)
+	for kid: int in newest.kart_order:
+		var ks: KartSnap = newest.karts_by_id.get(kid, null) as KartSnap
+		if ks == null:
+			continue
+		var prev: Dictionary = _sfx_prev_karts.get(kid, {})
+		if not prev.is_empty():
+			var prev_finished: bool = bool(prev["finished"])
+			var prev_lap: int = int(prev["lap"])
+			var prev_cp: int = int(prev["checkpoints_cleared"])
+			var prev_held: int = int(prev["held_powerup"])
+
+			if ks.finished and not prev_finished:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "lap_fanfare",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "finish_fireworks",
+					"extra": {"finish_time": ks.finish_time, "race_finished_kart": true},
+				})
+			elif ks.lap > prev_lap:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "lap_fanfare",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "lap_confetti",
+					"extra": {"lap": ks.lap},
+				})
+			elif ks.checkpoints_cleared > prev_cp:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "checkpoint_ding",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "checkpoint_flash",
+					"extra": {"checkpoint": ks.checkpoints_cleared},
+				})
+
+			if ks.held_powerup != SimConstants.PowerupType.NONE and prev_held == SimConstants.PowerupType.NONE:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "star_collect",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "star_pickup",
+					"extra": {"powerup": ks.held_powerup},
+				})
+
+			if ks.turbo_timer > float(prev["turbo_timer"]) + 0.25:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "turbo_whoosh",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "turbo_activate",
+					"extra": {"powerup": int(SimConstants.PowerupType.TURBO_STAR)},
+				})
+			if ks.boost_pad_timer > float(prev["boost_pad_timer"]) + 0.25:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "turbo_whoosh",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "boost_pad",
+					"extra": {},
+				})
+			if ks.bubble_timer > float(prev["bubble_timer"]) + 0.25:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "bubble_pop",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "bubble_activate",
+					"extra": {"powerup": int(SimConstants.PowerupType.BUBBLE_SHIELD)},
+				})
+			if ks.confetti_slow_timer > float(prev["confetti_slow_timer"]) + 0.25:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "confetti_pop",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "confetti_shower",
+					"extra": {},
+				})
+			elif prev_held == SimConstants.PowerupType.CONFETTI_SLOW and ks.held_powerup == SimConstants.PowerupType.NONE:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "confetti_pop",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "confetti_drop",
+					"extra": {"powerup": int(SimConstants.PowerupType.CONFETTI_SLOW)},
+				})
+			if ks.magnet_timer > float(prev["magnet_timer"]) + 0.25:
+				world.events.append({
+					"tick": newest.sim_tick,
+					"kind": "magnet_hum",
+					"kart_id": kid,
+					"pos": ks.pos,
+					"vfx": "magnet_arc",
+					"extra": {"powerup": int(SimConstants.PowerupType.FRIENDLY_MAGNET), "target_kart_id": ks.magnet_target_id},
+				})
+
+		_sfx_prev_karts[kid] = _capture_kart_sfx_state(ks)
+
+	_sfx_prev_race_state = newest.race_state
+
+
+static func _capture_kart_sfx_state(ks: KartSnap) -> Dictionary:
+	return {
+		"finished": ks.finished,
+		"lap": ks.lap,
+		"checkpoints_cleared": ks.checkpoints_cleared,
+		"held_powerup": ks.held_powerup,
+		"turbo_timer": ks.turbo_timer,
+		"bubble_timer": ks.bubble_timer,
+		"confetti_slow_timer": ks.confetti_slow_timer,
+		"magnet_timer": ks.magnet_timer,
+		"boost_pad_timer": ks.boost_pad_timer,
+	}
 
 
 func _advance_client_interp_clock(dt: float) -> void:
@@ -1416,7 +1809,7 @@ static func _is_ctrl_packet(pkt: PackedByteArray) -> bool:
 
 
 static func _decode_ctrl_packet(pkt: PackedByteArray) -> Dictionary:
-	if not _is_ctrl_packet(pkt):
+	if pkt.size() > MAX_CTRL_PACKET_BYTES or not _is_ctrl_packet(pkt):
 		return {}
 	var json_str: String = pkt.slice(4).get_string_from_utf8().strip_edges()
 	if not json_str.begins_with("{") or not json_str.ends_with("}"):

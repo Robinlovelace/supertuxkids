@@ -152,6 +152,8 @@ var _flip_notice_timer: float = 0.0
 
 var _slalom_gates: Array[Dictionary] = []
 var _slalom_gate_idx: int = 0
+var _slalom_gates_cleared: int = 0
+var _slalom_gates_skipped: int = 0
 var _garage_phase: bool = false
 var _garage_hold_timer: float = 0.0
 var _garage_center: Vector2 = Vector2(-5.5, -13.8)
@@ -349,6 +351,8 @@ func start_lesson(lesson_id: int, world: RaceWorld) -> LessonHudState:
 	_flip_notice_timer = 0.0
 	_slalom_gates.clear()
 	_slalom_gate_idx = 0
+	_slalom_gates_cleared = 0
+	_slalom_gates_skipped = 0
 	_garage_phase = false
 	_garage_hold_timer = 0.0
 	_last_fig8_lap = 1
@@ -482,16 +486,19 @@ func _setup_lesson_1(world: RaceWorld) -> void:
 	world.set_garage_bay_open(false)
 	world.set_cones([])
 	world.powerups.enabled = false
+	world.powerups.boost_pads_enabled = false
+	world.checkpoints_enabled = false
+	world.wrong_way_enabled = false
 
 	var spawn_pos := Vector2(-8.0, -9.0)
 	var spawn_yaw: float = 0.0
 	_place_player_kart(world, spawn_pos, spawn_yaw)
 
-	# 3 glowing green stop pads spaced cleanly along south straight and into East AWAY curve
+	# 3 glowing green stop pads spaced cleanly along south straight (clear of Start/Finish gantry at x=0) and East curve
 	var east_ang: float = -PI * 0.25
 	var pad3_pos := Vector2(9.0 + 9.0 * cos(east_ang), 9.0 * sin(east_ang))
 	_stop_pads = [
-		{"id": 0, "pos": Vector2(-1.0, -9.0), "yaw": 0.0, "radius": L1_PAD_RADIUS, "done": false},
+		{"id": 0, "pos": Vector2(-2.8, -9.0), "yaw": 0.0, "radius": L1_PAD_RADIUS, "done": false},
 		{"id": 1, "pos": Vector2(7.0, -9.0), "yaw": 0.0, "radius": L1_PAD_RADIUS, "done": false},
 		{"id": 2, "pos": pad3_pos, "yaw": PI * 0.25, "radius": L1_PAD_RADIUS + 0.1, "done": false},
 	]
@@ -540,6 +547,9 @@ func _setup_lesson_2(world: RaceWorld) -> void:
 	world.set_garage_bay_open(false)
 	world.set_cones([])
 	world.powerups.enabled = false
+	world.powerups.boost_pads_enabled = false
+	world.checkpoints_enabled = false
+	world.wrong_way_enabled = false
 
 	# Spawn on south straight approaching the sweeping East U-bend and North chicane
 	var spawn_samp: TrackData.SplineSample = world.track.sample_at_progress(0.97)
@@ -606,6 +616,9 @@ func _setup_lesson_3(world: RaceWorld) -> void:
 	world.set_garage_bay_open(false)
 	world.set_cones([])
 	world.powerups.enabled = false
+	world.powerups.boost_pads_enabled = false
+	world.checkpoints_enabled = false
+	world.wrong_way_enabled = false
 
 	# West curve of backyard_oval: centre (-9, 0), radius 9.0.
 	# Angle 128 deg -> 208 deg heads continuously SOUTH (TOWARD driver's stand, dot < -0.57!).
@@ -714,6 +727,9 @@ func _setup_lesson_4(world: RaceWorld) -> void:
 	world.set_governor(SimConstants.GovernorLevel.CRUISER)
 	world.set_garage_bay_open(false)
 	world.powerups.enabled = false
+	world.powerups.boost_pads_enabled = false
+	world.checkpoints_enabled = true
+	world.wrong_way_enabled = true
 	_last_fig8_lap = 1
 
 	hud_state.title = "Lesson 4: Figure-8 Mastery"
@@ -742,6 +758,9 @@ func _setup_lesson_5(world: RaceWorld) -> void:
 	world.set_governor(SimConstants.GovernorLevel.TURTLE)
 	world.set_garage_bay_open(true)
 	world.powerups.enabled = false
+	world.powerups.boost_pads_enabled = false
+	world.checkpoints_enabled = false
+	world.wrong_way_enabled = false
 
 	var bay: Dictionary = world.track.get_garage_bay()
 	_garage_center = bay.get("center", Vector2(-5.5, -13.8))
@@ -767,6 +786,7 @@ func _setup_lesson_5(world: RaceWorld) -> void:
 		cone_positions.append(cone_pos)
 		_slalom_gates.append({
 			"id": i,
+			"prog": slalom_progs[i],
 			"pos": gate_pos,
 			"yaw": gate_yaw,
 			"forward": samp.tangent,
@@ -775,10 +795,13 @@ func _setup_lesson_5(world: RaceWorld) -> void:
 			"side": side,
 			"cone_pos": cone_pos,
 			"done": false,
+			"skipped": false,
 		})
 
 	world.set_cones(cone_positions)
 	_slalom_gate_idx = 0
+	_slalom_gates_cleared = 0
+	_slalom_gates_skipped = 0
 	_garage_phase = false
 	_garage_hold_timer = 0.0
 
@@ -792,18 +815,40 @@ func _setup_lesson_5(world: RaceWorld) -> void:
 
 func _update_lesson_5(world: RaceWorld, pk: KartPhysics.KartState, dt: float) -> void:
 	if not _garage_phase:
-		if _slalom_gate_idx < _slalom_gates.size():
-			var gate: Dictionary = _slalom_gates[_slalom_gate_idx]
+		# Check remaining gates forward from _slalom_gate_idx so passing a later gate
+		# after weaving wide or knocking a cone never soft-locks the lesson.
+		for k: int in range(_slalom_gate_idx, _slalom_gates.size()):
+			var gate: Dictionary = _slalom_gates[k]
 			if _check_gate_passed(_prev_kart_pos, pk.pos, gate, 0.0):
+				for m: int in range(_slalom_gate_idx, k):
+					_slalom_gates[m]["skipped"] = true
+					_slalom_gates_skipped += 1
 				gate["done"] = true
-				_slalom_gate_idx += 1
+				_slalom_gates_cleared += 1
+				_slalom_gate_idx = k + 1
 				_emit_event("checkpoint_ding", pk.kart_id, gate["pos"], "slalom_clear", {
 					"gate_id": int(gate["id"]),
-					"cleared": _slalom_gate_idx,
+					"cleared": _slalom_gates_cleared,
 				})
 				if _slalom_gate_idx >= _slalom_gates.size():
 					_garage_phase = true
 					_emit_event("star_collect", pk.kart_id, _garage_center, "garage_unlock", {})
+				return
+
+		# Also advance cleanly if the kart has clearly driven past a cone on the wrong side
+		# (~3 m past its spline progress) so Lesson 5 always flows forward into garage parking.
+		while _slalom_gate_idx < _slalom_gates.size():
+			var curr_g: Dictionary = _slalom_gates[_slalom_gate_idx]
+			var rel_p: float = wrapf(pk.track_progress - float(curr_g["prog"]), -0.5, 0.5)
+			if rel_p > 0.032 and rel_p < 0.35:
+				curr_g["skipped"] = true
+				_slalom_gates_skipped += 1
+				_slalom_gate_idx += 1
+			else:
+				break
+		if _slalom_gate_idx >= _slalom_gates.size():
+			_garage_phase = true
+			_emit_event("star_collect", pk.kart_id, _garage_center, "garage_unlock", {})
 		return
 
 	# Phase 2: Park smoothly inside the painted blue Driveway Garage bay and hold for 1.5 s
@@ -833,6 +878,9 @@ func _setup_lesson_6(world: RaceWorld) -> void:
 	world.set_governor(SimConstants.GovernorLevel.CRUISER)
 	world.set_garage_bay_open(false)
 	world.powerups.enabled = true
+	world.powerups.boost_pads_enabled = true
+	world.checkpoints_enabled = true
+	world.wrong_way_enabled = true
 	world.powerups.set_allowed_powerups([
 		SimConstants.PowerupType.TURBO_STAR,
 		SimConstants.PowerupType.BUBBLE_SHIELD,
@@ -912,9 +960,9 @@ func _calculate_stars(lid: int, pk: KartPhysics.KartState) -> int:
 				return 2
 			return 1
 		5:
-			if knocked == 0 and bumps <= 2:
+			if knocked == 0 and _slalom_gates_skipped == 0 and bumps <= 2:
 				return 3
-			if knocked <= 2 and bumps <= 5:
+			if knocked <= 2 and _slalom_gates_skipped <= 2 and bumps <= 5:
 				return 2
 			return 1
 		6:
@@ -933,8 +981,10 @@ func _build_summary_note(lid: int, pk: KartPhysics.KartState, stars: int) -> Str
 	if lid == 3 and hud_state.chase_cam_used:
 		return "Great flip! Try without Chase Cam to earn all 3 stars."
 	if lid == 5:
-		if pk.cone_hits == 0 and pk.wall_hits <= 2:
+		if pk.cone_hits == 0 and _slalom_gates_skipped == 0 and pk.wall_hits <= 2:
 			return "Super smooth slalom and spotless garage parking!"
+		if _slalom_gates_skipped > 0:
+			return "Parked cleanly! (%d gates missed, %d cones nudged - weave every gate for 3 stars!)" % [_slalom_gates_skipped, pk.cone_hits]
 		return "Parked cleanly! (%d cones nudged, %d wall bumps)" % [pk.cone_hits, pk.wall_hits]
 	if stars == 3:
 		return "Smooth RC control - 3-star mastery! (%d wall bumps)" % pk.wall_hits
@@ -1246,7 +1296,10 @@ func _refresh_hud_lesson_5(world: RaceWorld, pk: KartPhysics.KartState) -> void:
 		hud_state.ghost_throttle = g.x
 		hud_state.ghost_steer = g.y
 		hud_state.prompt_text = "Slow and steady around each cone (%d / 5)!" % (_slalom_gate_idx + 1)
-		hud_state.sub_prompt = "Bumping a cone just tips it gently - keep weaving!"
+		if _slalom_gates_skipped > 0:
+			hud_state.sub_prompt = "Missed a gate - keep weaving forward to the next cone!"
+		else:
+			hud_state.sub_prompt = "Bumping a cone just tips it gently - keep weaving!"
 	elif _garage_phase and not hud_state.completed:
 		var in_bay: bool = world.track.is_point_in_garage_bay(pk.pos, 0.15)
 		var approach_pt := Vector2(_garage_center.x - 2.4, -7.8)

@@ -1,17 +1,19 @@
 class_name SmokeVisualDriver
 extends Node
 
-## Scripted 6-scene 1280x720 visual showcase capture driver for SuperKidsKarts.
+## Scripted 8-scene visual showcase capture driver for SuperKidsKarts.
 ## Invoked automatically by AppMain when launched with:
 ##   --capture-dir=/abs/path/to/screenshots
 ##
-## Captures all 6 integrated showcase frames:
-##   1. 01_title.png            - Title Screen over live animated Backyard Oval
-##   2. 02_lesson1_straight.png - Lesson 1: Straight & Stop (stop pads, ghost ring, banner)
-##   3. 03_lesson3_flip.png     - Lesson 3: The Flip! (TOWARD - FLIP!, headlights, Blue/Orange arcs, gimbals)
+## Captures all 8 integrated showcase frames:
+##   1. 01_title.png             - Title Screen over live animated Backyard Oval (1280x720)
+##   2. 02_lesson1_straight.png  - Lesson 1: Straight & Stop (stop pads, ghost ring, top banner)
+##   3. 03_lesson3_flip.png      - Lesson 3: The Flip! (TOWARD - FLIP!, headlights, Blue/Orange arcs, gimbals)
 ##   4. 04_track2_sunny_park.png - Track 2: Sunny Park Courtyard (fountain, flowerbeds, Driver's Stand cam)
-##   5. 05_track3_toyroom.png   - Track 3: Toyroom Circuit (studded blocks, honey-oak floor, boost chevrons)
-##   6. 06_race_4p_powerups.png - 4P Shared-Screen Race (4 coloured numbered karts, Bubble + Turbo + Confetti + Magnet VFX, 4P HUD)
+##   5. 05_track3_toyroom.png    - Track 3: Toyroom Circuit (studded blocks, honey-oak floor, boost chevrons)
+##   6. 06_race_4p_powerups.png  - 4P Shared-Screen Race (4 coloured numbered karts, all 4 power-up VFX, 4P HUD)
+##   7. 07_lesson5_parking.png   - Lesson 5: Garage Bay & Driver's Stand 100% unobstructed (1280x720)
+##   8. 08_android_touch_hud.png - Android 20:9 (1600x720) Multi-Touch Twin-Stick HUD & single Power-Up button
 
 var _app: AppMain = null
 var _out_dir: String = ""
@@ -52,6 +54,8 @@ func run_capture(app: AppMain, target_dir: String) -> void:
 		Callable(self, "_shot_04_track2_sunny_park"),
 		Callable(self, "_shot_05_track3_toyroom"),
 		Callable(self, "_shot_06_race_4p_powerups"),
+		Callable(self, "_shot_07_lesson5_parking"),
+		Callable(self, "_shot_08_android_touch_hud"),
 	]
 
 	for shot_fn: Callable in shots:
@@ -59,6 +63,7 @@ func run_capture(app: AppMain, target_dir: String) -> void:
 		if ok:
 			ok_count += 1
 
+	_app._shutdown_audio()
 	if ok_count == shots.size():
 		print("VISUAL_CAPTURE_OK (%d/%d) dir=%s" % [ok_count, shots.size(), _out_dir])
 		await get_tree().process_frame
@@ -281,6 +286,96 @@ func _shot_06_race_4p_powerups() -> bool:
 	return await _capture_png("06_race_4p_powerups.png", 0.0)
 
 
+func _shot_07_lesson5_parking() -> bool:
+	var win: Window = get_window()
+	if win != null:
+		win.size = Vector2i(1280, 720)
+	_app.apply_parent_settings({"touch_gimbals_mode": "off"}, false)
+	_app.start_lesson_session(5)
+
+	# Clear all 5 slalom gates cleanly so the blue Driveway Garage Bay unlocks naturally
+	var slalom_progs: Array[float] = [0.40, 0.48, 0.56, 0.64, 0.72]
+	var pk: KartPhysics.KartState = _app.world.get_kart(0)
+	for i: int in range(slalom_progs.size()):
+		var samp: TrackData.SplineSample = _app.world.track.sample_at_progress(slalom_progs[i])
+		var side: float = 1.0 if (i % 2 == 0) else -1.0
+		var gate_pos: Vector2 = samp.pos + samp.normal_left * (1.65 * side)
+		var gate_yaw: float = atan2(samp.tangent.y, samp.tangent.x)
+		pk.reset_at(gate_pos - samp.tangent * 0.65, gate_yaw, samp.s)
+		_app._active_lesson_hud = _app.lesson_manager.update(_app.world, SimConstants.FIXED_DT)
+		pk.pos = gate_pos + samp.tangent * 0.65
+		_app._active_lesson_hud = _app.lesson_manager.update(_app.world, SimConstants.FIXED_DT)
+
+	# Position Kart 0 smoothly heading south toward the open glowing blue Driveway Garage Bay!
+	var bay: Dictionary = _app.world.track.get_garage_bay()
+	var bay_center: Vector2 = bay.get("center", Vector2(-5.5, -13.8)) as Vector2
+	pk.reset_at(Vector2(bay_center.x, -10.3), -PI * 0.5, 0.0)
+	pk.speed = 1.65
+	pk.steer_angle = 0.08
+	var park_frame := _make_frame(0.36, 0.14, 0.42, 0.18, "T12 HID")
+	for _s: int in range(6):
+		_app.world.step({0: park_frame}, SimConstants.FIXED_DT)
+		_app._active_lesson_hud = _app.lesson_manager.update(_app.world, SimConstants.FIXED_DT)
+		_sim_time_s += SimConstants.FIXED_DT
+	_app.world.drain_events()
+	_app.lesson_manager.drain_events()
+
+	_app.camera_rig.set_mode(CameraRig.MODE_FIXED_OVERHEAD, true)
+	_app.camera_rig.snap_to_target(_app.world.karts, 0)
+	_app.world.set_camera_forward_2d(_app.camera_rig.get_camera_forward_2d())
+	pk.orientation = SimConstants.OrientationState.TOWARD
+
+	_app.last_frames = [park_frame]
+	_sync_showcase_frame(0, _app._active_lesson_hud, _app._active_lesson_hud.turn_arc_opacity, false)
+	return await _capture_png("07_lesson5_parking.png", _app._active_lesson_hud.turn_arc_opacity, false)
+
+
+func _shot_08_android_touch_hud() -> bool:
+	var win: Window = get_window()
+	if win != null:
+		win.size = Vector2i(1600, 720)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	_app.apply_parent_settings({"touch_gimbals_mode": "on"}, false)
+	_app.start_race_session({
+		"track_id": "sunny_park",
+		"laps": 3,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 1,
+		"ai_count": 2,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+
+	var helper_ai := AIDriver.new(0, 0, "Player 1")
+	for _i: int in range(55):
+		var ai_inp: KartPhysics.KartInput = helper_ai.compute_input(
+			_app.world.karts[0], _app.world.track, _app.world.powerups, _app.world.karts, SimConstants.FIXED_DT
+		)
+		_app.world.step({0: ai_inp}, SimConstants.FIXED_DT)
+		_sim_time_s += SimConstants.FIXED_DT
+	_app.world.drain_events()
+
+	var pk: KartPhysics.KartState = _app.world.get_kart(0)
+	if pk != null:
+		pk.held_powerup = SimConstants.PowerupType.TURBO_STAR
+
+	_app.camera_rig.set_mode(CameraRig.MODE_FIXED_OVERHEAD, true)
+	_app.camera_rig.snap_to_target(_app.world.karts, 0)
+	_app.world.set_camera_forward_2d(_app.camera_rig.get_camera_forward_2d())
+
+	# High throttle (+90%) verifies FWD label stays completely clear of stick dot in Android 20:9 HUD!
+	var touch_frame := _make_frame(0.90, -0.45, 0.90, -0.45, "TOUCH RC")
+	_app.last_frames = [touch_frame]
+	_sync_showcase_frame(0, null, 0.35, true)
+	var ok: bool = await _capture_png("08_android_touch_hud.png", 0.35, true)
+
+	if win != null:
+		win.size = Vector2i(1280, 720)
+	return ok
+
+
 # ==============================================================================
 # HELPERS
 # ==============================================================================
@@ -302,7 +397,12 @@ func _make_frame(
 	return f
 
 
-func _sync_showcase_frame(primary_idx: int, lesson_hud: Variant, arc_opacity: float) -> void:
+func _sync_showcase_frame(
+	primary_idx: int,
+	lesson_hud: Variant,
+	arc_opacity: float,
+	touch_visible: bool = false
+) -> void:
 	_app.camera_rig.update_camera(0.0, _app.world.karts, primary_idx)
 	_app.world.set_camera_forward_2d(_app.camera_rig.get_camera_forward_2d())
 	var markers: Array = lesson_hud.world_markers if lesson_hud != null else []
@@ -316,11 +416,15 @@ func _sync_showcase_frame(primary_idx: int, lesson_hud: Variant, arc_opacity: fl
 		60.0,
 		16.6,
 		lesson_hud,
-		false
+		touch_visible
 	)
 
 
-func _capture_png(filename: String, arc_opacity_override: float = -1.0) -> bool:
+func _capture_png(
+	filename: String,
+	arc_opacity_override: float = -1.0,
+	touch_visible: bool = false
+) -> bool:
 	# Wait several rendered frames so lighting, shadows, MSAA, and UI Control layouts settle crisply
 	for _i: int in range(6):
 		await get_tree().process_frame
@@ -328,7 +432,7 @@ func _capture_png(filename: String, arc_opacity_override: float = -1.0) -> bool:
 		if _app.hud_overlay.visible:
 			var lh: Variant = _app._active_lesson_hud if _app.state == AppMain.AppState.PLAYING_LESSON else null
 			var ao: float = arc_opacity_override if arc_opacity_override >= 0.0 else _app.compute_turn_arc_opacity()
-			_sync_showcase_frame(0, lh, ao)
+			_sync_showcase_frame(0, lh, ao, touch_visible)
 		else:
 			_app.track_renderer.sync_world(_app.world, [], _sim_time_s)
 			_app.kart_renderer.sync_karts(_app.world, 0.0, _sim_time_s)

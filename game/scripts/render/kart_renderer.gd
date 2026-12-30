@@ -438,6 +438,7 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 	var confetti_vfx: Dictionary = _build_confetti_slow_vfx(root)
 	var magnet_vfx: Dictionary = _build_magnet_vfx(root)
 
+	_cache_base_shadow_modes(root)
 	if fast_mode:
 		_apply_shadow_mode(root, false)
 
@@ -1159,10 +1160,23 @@ static func _add_box(
 	return mi
 
 
+static func _cache_base_shadow_modes(node: Node) -> void:
+	if node is GeometryInstance3D:
+		var gi: GeometryInstance3D = node as GeometryInstance3D
+		if not gi.has_meta("base_cast_shadow"):
+			gi.set_meta("base_cast_shadow", int(gi.cast_shadow))
+	for child: Node in node.get_children():
+		_cache_base_shadow_modes(child)
+
+
 static func _apply_shadow_mode(node: Node, enabled: bool) -> void:
 	if node is GeometryInstance3D:
 		var gi: GeometryInstance3D = node as GeometryInstance3D
-		if not enabled:
+		if not gi.has_meta("base_cast_shadow"):
+			gi.set_meta("base_cast_shadow", int(gi.cast_shadow))
+		if enabled:
+			gi.cast_shadow = int(gi.get_meta("base_cast_shadow")) as GeometryInstance3D.ShadowCastingSetting
+		else:
 			gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for child: Node in node.get_children():
 		_apply_shadow_mode(child, enabled)

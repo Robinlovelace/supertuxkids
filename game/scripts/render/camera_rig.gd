@@ -92,6 +92,12 @@ func set_track(track: TrackData) -> void:
 		_overhead_pos = ov.get("pos", Vector3(0.0, 45.5, 20.5)) as Vector3
 		_overhead_target = ov.get("target", Vector3(0.0, 0.0, 2.0)) as Vector3
 		_overhead_fov = float(ov.get("fov", 38.0))
+		# Ensure Backyard Oval's overhead view leaves generous top/bottom margin for the
+		# top-centre RC School banner, south Driveway Garage Bay, and Timber Driver's Stand.
+		if track.track_id == "backyard_oval":
+			_overhead_pos = Vector3(0.0, 48.0, 22.4)
+			_overhead_target = Vector3(0.0, 0.0, 1.4)
+			_overhead_fov = 40.2
 
 		var st: Dictionary = presets.get("drivers_stand", {}) as Dictionary
 		_stand_pos = st.get("pos", Vector3(0.0, 10.6, 18.2)) as Vector3

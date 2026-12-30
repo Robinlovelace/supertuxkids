@@ -56,7 +56,7 @@ Artifacts produced in `dist/`:
 
 ### Android Signing Keystores
 
-Never commit `.keystore` or `.jks` files to git. For local development and CI builds, `build_all.sh` automatically uses environment variables when set and falls back to a local debug keystore outside the repository:
+Never commit `.keystore` or `.jks` files to git. For local development and CI builds, `build_all.sh` isolates Godot editor settings inside a temporary `XDG_CONFIG_HOME` (never modifying `~/.config/godot/editor_settings-4.8.tres`), reads keystore environment variables when set, and falls back to `~/.local/share/godot/debug.keystore`, `~/.android/debug.keystore`, or an ephemeral debug keystore inside the temporary build directory (deleted on exit):
 
 ```bash
 export GODOT_ANDROID_KEYSTORE_RELEASE_PATH=/path/to/release.keystore
@@ -89,7 +89,7 @@ Run the automated verification suite after building:
 
 What `verify_packages.sh` checks:
 
-- Linux: `file` confirms ELF 64-bit `x86-64`, embedded `GDPC` PCK header, `ldd` confirms zero missing shared libraries, tarball integrity and required files (`99-edgetx-t12.rules`, `superkidskarts.desktop`, `README.md`), `desktop-file-validate`, and live `--headless --quit` execution.
+- Linux: `file` confirms ELF 64-bit `x86-64`, embedded `GDPC` PCK header, `ldd` confirms zero missing shared libraries, tarball integrity and required files (`70-edgetx-t12.rules`, `superkidskarts.desktop`, `README.md`), `udevadm verify` on `70-edgetx-t12.rules`, `desktop-file-validate`, and live `--headless --quit` plus `--headless -- --smoke-test` (`SMOKE_TEST_OK`) execution on the exported binary.
 - Windows: `file` confirms `PE32+` GUI `x86-64`, binary size > 30 MB, embedded Godot `GDPC` magic header, and `unzip -t` archive integrity.
 - macOS: `unzip -t` archive integrity, `SuperKidsKarts.app/Contents/Info.plist` containing `org.superkidskarts.game`, universal Mach-O binary (`arm64` + `x86_64`), and valid `GDPC` `.pck` file in `Contents/Resources/`.
 - Android: `aapt2 dump badging` confirms package `org.superkidskarts.game`, label `SuperKidsKarts`, `INTERNET` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` permissions, and `arm64-v8a` + `x86_64` ABIs. `AndroidManifest.xml` confirms landscape orientation, `apksigner verify` confirms a valid APK signature, and `unzip -l` confirms `libgodot_android.so` and `assets/` scripts.
@@ -111,9 +111,9 @@ What `verify_packages.sh` checks:
    cp superkidskarts.desktop ~/.local/share/applications/
    [ -f superkidskarts.svg ] && cp superkidskarts.svg ~/.local/share/icons/hicolor/scalable/apps/superkidskarts.svg
    ```
-3. Install the RadioMaster / Jumper T12 (EdgeTX / OpenTX) USB HID udev rule so non-root users can plug in a transmitter without `sudo`:
+3. Install the RadioMaster / Jumper T12 (EdgeTX / OpenTX) USB HID udev rule so non-root users can plug in a transmitter without `sudo` (numbered `70-` so it runs before `/usr/lib/udev/rules.d/73-seat-late.rules` and applies `TAG+="uaccess"` ACLs plus `ID_INPUT_JOYSTICK=1` without requiring a `plugdev` group):
    ```bash
-   sudo cp 99-edgetx-t12.rules /etc/udev/rules.d/
+   sudo cp 70-edgetx-t12.rules /etc/udev/rules.d/
    sudo udevadm control --reload-rules
    sudo udevadm trigger
    ```
@@ -153,9 +153,9 @@ What `verify_packages.sh` checks:
 
 `.github/workflows/ci-and-package.yml` automates:
 
-- Headless Godot `4.8-stable` unit tests and packaging lint on every push and pull request.
-- Four-platform package export (`Linux`, `Windows Desktop`, `macOS`, `Android`) and automated verification via `packaging/verify_packages.sh`.
-- Native launch smoke tests on `windows-latest` and `macos-latest` runners (including macOS `lipo` universal check and ad-hoc signing).
+- Headless Godot `4.8-stable` unit tests and packaging lint (`bash -n`, `udevadm verify`, `desktop-file-validate`) on every push and pull request.
+- Four-platform package export (`Linux`, `Windows Desktop`, `macOS`, `Android`) with separate debug and release Android keystores and automated verification via `packaging/verify_packages.sh --platform all --smoke-test`.
+- Native `--headless --quit` and `--headless -- --smoke-test` (`SMOKE_TEST_OK`) checks on `windows-latest` and `macos-latest` runners (including macOS `lipo` universal check and ad-hoc signing).
 - Automatic GitHub Release publication with all four packages and `SHA256SUMS.txt` on `v*` git tags.
 
 Optional repository secrets for signed production Android releases on `v*` tags:

@@ -19,6 +19,9 @@ var race_state: SimConstants.RaceState = SimConstants.RaceState.FREE_DRIVE
 var governor_index: int = SimConstants.DEFAULT_GOVERNOR
 var target_laps: int = SimConstants.DEFAULT_LAPS
 var family_catchup_enabled: bool = false
+var checkpoints_enabled: bool = true
+var wrong_way_enabled: bool = true
+var match_epoch: int = 0
 
 var sim_tick: int = 0
 var race_elapsed: float = 0.0
@@ -27,6 +30,9 @@ var last_countdown_digit: int = 0
 var camera_forward_2d: Vector2 = Vector2(0.0, 1.0)
 
 var events: Array[Dictionary] = []
+
+const KART_BUMP_SFX_COOLDOWN_SEC: float = 0.25
+var _bump_sfx_cooldowns: Dictionary = {}  # int pair_key -> float remaining seconds
 
 var _last_setup_track_id: String = "backyard_oval"
 var _last_setup_configs: Array[Dictionary] = []
@@ -107,9 +113,13 @@ func setup_race(
 	# Populate cones from track defaults
 	set_cones(track.get_cones())
 
-	# Populate gift-star item pads
+	# Populate gift-star item pads & gate boost pads in tutorial mode
 	powerups.setup_from_track(track)
 	powerups.enabled = (mode != SimConstants.RaceState.TUTORIAL)
+	powerups.boost_pads_enabled = (mode != SimConstants.RaceState.TUTORIAL)
+	checkpoints_enabled = true
+	wrong_way_enabled = true
+	_bump_sfx_cooldowns.clear()
 
 	_update_standings()
 
@@ -321,17 +331,34 @@ func step(inputs_by_kart_id: Dictionary = {}, dt: float = SimConstants.FIXED_DT)
 	if race_state == SimConstants.RaceState.RACING:
 		race_elapsed += dt
 
-	# Determine leading human progress for Family Catch-Up toggle (+8% for trailing humans)
-	var human_count: int = 0
-	var lead_human_prog: float = -INF
-	for k: KartPhysics.KartState in karts:
-		if k.control_type == SimConstants.ControlType.HUMAN:
-			human_count += 1
-			if k.total_race_progress > lead_human_prog:
-				lead_human_prog = k.total_race_progress
+	# Tick down per-pair kart bump SFX cooldowns
+	if not _bump_sfx_cooldowns.is_empty():
+		var expired_pairs: Array[int] = []
+		for pair_key: Variant in _bump_sfx_cooldowns.keys():
+			var rem: float = float(_bump_sfx_cooldowns[pair_key]) - dt
+			if rem <= 0.0:
+				expired_pairs.append(int(pair_key))
+			else:
+				_bump_sfx_cooldowns[pair_key] = rem
+		for pk_id: int in expired_pairs:
+			_bump_sfx_cooldowns.erase(pk_id)
 
-	# 3. Step each kart
+	# Determine leading player progress for Family Catch-Up toggle (+8% for trailing human/remote players)
+	var player_count: int = 0
+	var lead_player_prog: float = -INF
 	for k: KartPhysics.KartState in karts:
+		if SimConstants.is_player_controlled(k.control_type):
+			player_count += 1
+			if k.total_race_progress > lead_player_prog:
+				lead_player_prog = k.total_race_progress
+
+	# 3. Record pre-step positions and step each kart's Ackermann kinematics + soft borders
+	var n_karts: int = karts.size()
+	var prev_positions: Array[Vector2] = []
+	prev_positions.resize(n_karts)
+
+	for idx: int in range(n_karts):
+		var k: KartPhysics.KartState = karts[idx]
 		var inp: KartPhysics.KartInput
 		var speed_scale: float = 1.0
 
@@ -355,8 +382,8 @@ func step(inputs_by_kart_id: Dictionary = {}, dt: float = SimConstants.FIXED_DT)
 			inp = _resolve_input_for_kart(k, inputs_by_kart_id)
 			if inp.reset_pressed:
 				reset_kart_to_track(k.kart_id)
-			if family_catchup_enabled and human_count >= 2 and track != null:
-				var behind_m: float = (lead_human_prog - k.total_race_progress) * track.total_length
+			if family_catchup_enabled and player_count >= 2 and track != null:
+				var behind_m: float = (lead_player_prog - k.total_race_progress) * track.total_length
 				if behind_m >= SimConstants.FAMILY_CATCHUP_MIN_GAP_M:
 					speed_scale = SimConstants.FAMILY_CATCHUP_MULT
 
@@ -374,7 +401,7 @@ func step(inputs_by_kart_id: Dictionary = {}, dt: float = SimConstants.FIXED_DT)
 			dt,
 			camera_forward_2d
 		)
-		var prev_pos: Vector2 = step_info["prev_pos"]
+		prev_positions[idx] = step_info["prev_pos"]
 
 		if bool(step_info["wall_hit_fresh"]):
 			events.append({
@@ -386,37 +413,55 @@ func step(inputs_by_kart_id: Dictionary = {}, dt: float = SimConstants.FIXED_DT)
 				"extra": {"impact_speed": float(step_info["wall_impact_speed"])},
 			})
 
-		# Branch-aware track progress projection (handles Figure-8 crossover cleanly)
+	# 4. Pairwise gentle elastic kart-vs-kart bump separation (BEFORE checkpoints & wrong-way)
+	var displaced_karts: Dictionary = {}
+	for i: int in range(n_karts):
+		for j: int in range(i + 1, n_karts):
+			var bump: Dictionary = KartPhysics.resolve_kart_vs_kart(karts[i], karts[j])
+			if bool(bump["collided"]):
+				displaced_karts[i] = true
+				displaced_karts[j] = true
+				var id_a: int = mini(karts[i].kart_id, karts[j].kart_id)
+				var id_b: int = maxi(karts[i].kart_id, karts[j].kart_id)
+				var pair_key: int = id_a * 16 + id_b
+				if float(_bump_sfx_cooldowns.get(pair_key, 0.0)) <= 0.0:
+					_bump_sfx_cooldowns[pair_key] = KART_BUMP_SFX_COOLDOWN_SEC
+					var is_bubble: bool = bool(bump["bubble_bounce"])
+					events.append({
+						"tick": sim_tick,
+						"kind": "bubble_pop" if is_bubble else "bumper_boing",
+						"kart_id": karts[i].kart_id,
+						"pos": bump["midpoint"],
+						"vfx": "bubble_bounce" if is_bubble else "kart_bump",
+						"extra": {"other_kart_id": karts[j].kart_id},
+					})
+
+	# Position-only soft-border re-clamp on any kart displaced by kart-vs-kart contact
+	for d_idx: Variant in displaced_karts.keys():
+		KartPhysics.clamp_to_soft_borders(karts[int(d_idx)], track)
+
+	# 4b. Update spline projection, ordered anti-cheat checkpoints, wrong-way, and progress
+	#     from final post-collision positions so bumps never skip gates or cause wall clipping.
+	for idx: int in range(n_karts):
+		var k: KartPhysics.KartState = karts[idx]
 		var proj: TrackData.ProjectionResult = track.project_point_with_hint(k.pos, k.track_s)
 		k.track_s = proj.s
 		k.track_progress = proj.progress
 
-		# Lap timer, ordered anti-cheat checkpoints, and wrong-way check
 		if not k.finished:
 			k.lap_timer += dt
-			_update_checkpoints(k, prev_pos, k.pos)
-			_update_wrong_way(k, proj, dt)
+			if checkpoints_enabled:
+				_update_checkpoints(k, prev_positions[idx], k.pos)
+			if wrong_way_enabled:
+				_update_wrong_way(k, proj, dt)
+			else:
+				k.wrong_way_timer = 0.0
+				k.is_wrong_way = false
 		else:
 			k.wrong_way_timer = 0.0
 			k.is_wrong_way = false
 
 		k.total_race_progress = _compute_total_progress(k)
-
-	# 4. Pairwise gentle elastic kart-vs-kart bump separation
-	var n_karts: int = karts.size()
-	for i: int in range(n_karts):
-		for j: int in range(i + 1, n_karts):
-			var bump: Dictionary = KartPhysics.resolve_kart_vs_kart(karts[i], karts[j])
-			if bool(bump["collided"]):
-				var is_bubble: bool = bool(bump["bubble_bounce"])
-				events.append({
-					"tick": sim_tick,
-					"kind": "bubble_pop" if is_bubble else "bumper_boing",
-					"kart_id": karts[i].kart_id,
-					"pos": bump["midpoint"],
-					"vfx": "bubble_bounce" if is_bubble else "kart_bump",
-					"extra": {"other_kart_id": karts[j].kart_id},
-				})
 
 	# 5. Knockable foam cones (harmless bounce & tip)
 	for k: KartPhysics.KartState in karts:
@@ -554,14 +599,37 @@ func _update_wrong_way(k: KartPhysics.KartState, proj: TrackData.ProjectionResul
 
 
 func _compute_total_progress(k: KartPhysics.KartState) -> float:
-	var p: float = k.track_progress
-	var total_cps: int = track.get_checkpoints().size() if track != null else 4
-	# Handle karts still behind Start/Finish on the starting grid (progress ~0.95..0.99 with CP=0)
-	if k.checkpoints_cleared == 0 and p > 0.75:
-		p -= 1.0
-	elif total_cps > 1 and k.checkpoints_cleared >= total_cps - 1 and p < 0.25:
-		p += 1.0
-	return float(k.lap - 1) + p
+	var p: float = fposmod(k.track_progress, 1.0)
+	if track == null:
+		return float(k.lap - 1) + p
+	var cps: Array[TrackData.CheckpointDef] = track.get_checkpoints()
+	var total_cps: int = cps.size()
+	if total_cps <= 0:
+		return float(k.lap - 1) + p
+
+	# Anchor progress strictly to checkpoints_cleared plus clamped fractional progress
+	# toward the next expected checkpoint cps[cleared], preventing rank inflation from
+	# Figure-8 wrong branches or reversing past Start/Finish.
+	var cleared: int = clampi(k.checkpoints_cleared, 0, total_cps - 1)
+	var prev_p: float = 0.0 if cleared == 0 else cps[cleared - 1].progress
+	var next_cp: TrackData.CheckpointDef = cps[cleared]
+	var next_p: float = 1.0 if next_cp.is_lap_line else next_cp.progress
+	var span: float = maxf(next_p - prev_p, 0.001)
+	var seg_frac: float = 0.0
+
+	if cleared == 0:
+		if p <= next_p + 0.03:
+			seg_frac = clampf(p / span, 0.0, 0.995)
+		else:
+			seg_frac = clampf((p - 1.0) / span, -0.95, -0.001)
+	else:
+		var rel: float = wrapf(p - prev_p, -0.5, 0.5)
+		if rel >= 0.0 and rel <= span + 0.03:
+			seg_frac = clampf(rel / span, 0.0, 0.995)
+		else:
+			seg_frac = 0.0
+
+	return float(k.lap - 1) + (float(cleared) + seg_frac) / float(total_cps)
 
 
 func _update_standings() -> void:
@@ -573,23 +641,23 @@ func _update_standings() -> void:
 func _check_race_finished() -> void:
 	if race_state != SimConstants.RaceState.RACING:
 		return
-	var has_human: bool = false
-	var all_humans_done: bool = true
+	var has_player: bool = false
+	var all_players_done: bool = true
 	var all_karts_done: bool = true
 	for k: KartPhysics.KartState in karts:
 		if not k.finished:
 			all_karts_done = false
-		if k.control_type == SimConstants.ControlType.HUMAN:
-			has_human = true
+		if SimConstants.is_player_controlled(k.control_type):
+			has_player = true
 			if not k.finished:
-				all_humans_done = false
+				all_players_done = false
 
-	if (has_human and all_humans_done) or (not has_human and all_karts_done):
+	if (has_player and all_players_done) or (not has_player and all_karts_done):
 		race_state = SimConstants.RaceState.FINISHED
 
 
 # ==============================================================================
-# Compact Binary LAN Snapshot Serialization (~25 bytes/kart, < 140 bytes total)
+# Compact Binary LAN Snapshot v2 Serialization (32 bytes/kart, < 200 bytes total)
 # ==============================================================================
 
 ## Serialize complete authoritative race state into a compact little-endian PackedByteArray.
@@ -601,9 +669,10 @@ func pack_snapshot() -> PackedByteArray:
 	var cd_ms: int = clampi(int(round(countdown_timer * 1000.0)), 0, 65535)
 	var elapsed_cs: int = clampi(int(round(race_elapsed * 100.0)), 0, 65535)
 
-	# Header (15 bytes)
+	# Header (16 bytes)
 	sp.put_u16(SimConstants.SNAPSHOT_MAGIC)
 	sp.put_u8(SimConstants.SNAPSHOT_VERSION)
+	sp.put_u8(match_epoch & 0xFF)
 	sp.put_u32(sim_tick)
 	sp.put_u8(int(race_state))
 	sp.put_u8(governor_index)
@@ -612,7 +681,7 @@ func pack_snapshot() -> PackedByteArray:
 	sp.put_u16(elapsed_cs)
 	sp.put_u8(karts.size())
 
-	# Per-kart compact record (25 bytes each)
+	# Per-kart compact record (32 bytes each)
 	for k: KartPhysics.KartState in karts:
 		sp.put_u8(k.kart_id)
 		sp.put_16(clampi(int(round(k.pos.x * 100.0)), -32768, 32767))
@@ -651,6 +720,11 @@ func pack_snapshot() -> PackedByteArray:
 		sp.put_u8(clampi(int(round(k.boost_pad_timer * 10.0)), 0, 255))
 		sp.put_16(clampi(int(round(k.roll_rad * 1000.0)), -32768, 32767))
 		sp.put_16(clampi(int(round(k.pitch_rad * 1000.0)), -32768, 32767))
+		sp.put_u16(clampi(int(round(maxf(k.lap_timer, 0.0) * 100.0)), 0, 65535))
+		sp.put_u16(clampi(int(round(maxf(k.best_lap_time, 0.0) * 100.0)), 0, 65535))
+		sp.put_u16(clampi(int(round(maxf(k.finish_time, 0.0) * 100.0)), 0, 65535))
+		var mag_tgt: int = k.magnet_target_id if (k.magnet_target_id >= 0 and k.magnet_target_id < karts.size()) else -1
+		sp.put_8(clampi(mag_tgt, -1, SimConstants.MAX_KARTS - 1))
 
 	# Item pad active bitmask (3 bytes)
 	var pad_count: int = mini(powerups.item_pads.size(), 16)
@@ -662,7 +736,7 @@ func pack_snapshot() -> PackedByteArray:
 	sp.put_u16(pad_mask)
 
 	# Active confetti patches (1 + 5*N bytes)
-	var conf_count: int = mini(powerups.confetti_patches.size(), 16)
+	var conf_count: int = mini(powerups.confetti_patches.size(), SimConstants.SNAPSHOT_MAX_CONFETTI)
 	sp.put_u8(conf_count)
 	for i: int in range(conf_count):
 		var patch: PowerupSystem.ConfettiPatchState = powerups.confetti_patches[i]
@@ -673,10 +747,11 @@ func pack_snapshot() -> PackedByteArray:
 	return sp.data_array
 
 
-## Apply a binary LAN snapshot received from the authoritative host.
-## Returns true on valid snapshot, false on corrupt/truncated data.
+## Apply a binary LAN snapshot v2 received from the authoritative host.
+## Validates ALL bounds, IDs, and exact packet length BEFORE mutating any RaceWorld state.
+## Returns true on valid snapshot, false on corrupt/truncated/oversized data.
 func apply_snapshot(data: PackedByteArray) -> bool:
-	if data.size() < 15:
+	if data.size() < SimConstants.SNAPSHOT_HEADER_BYTES + 4 or data.size() > SimConstants.SNAPSHOT_MAX_BYTES:
 		return false
 
 	var sp := StreamPeerBuffer.new()
@@ -688,6 +763,7 @@ func apply_snapshot(data: PackedByteArray) -> bool:
 	if magic != SimConstants.SNAPSHOT_MAGIC or version != SimConstants.SNAPSHOT_VERSION:
 		return false
 
+	var snap_epoch: int = sp.get_u8()
 	var snap_tick: int = sp.get_u32()
 	var snap_state: int = sp.get_u8()
 	var snap_gov: int = sp.get_u8()
@@ -696,24 +772,116 @@ func apply_snapshot(data: PackedByteArray) -> bool:
 	var elapsed_cs: int = sp.get_u16()
 	var kart_count: int = sp.get_u8()
 
-	if kart_count > SimConstants.MAX_KARTS:
+	if snap_state > int(SimConstants.RaceState.TUTORIAL):
 		return false
-	var min_expected_bytes: int = 15 + kart_count * 25 + 4
-	if data.size() < min_expected_bytes:
+	if snap_gov >= SimConstants.GOVERNOR_COUNT:
+		return false
+	if track_idx >= TrackData.TRACK_IDS.size():
+		return false
+	if kart_count < 1 or kart_count > SimConstants.MAX_KARTS:
 		return false
 
-	# Switch track if needed
-	var desired_track_id: String = TrackData.TRACK_IDS[clampi(track_idx, 0, TrackData.TRACK_IDS.size() - 1)]
+	var base_bytes: int = SimConstants.SNAPSHOT_HEADER_BYTES + kart_count * SimConstants.SNAPSHOT_KART_BYTES + 4
+	if data.size() < base_bytes:
+		return false
+
+	# Pre-parse all kart records and validate unique kart IDs in [0, kart_count)
+	var parsed_karts: Array[Dictionary] = []
+	var seen_ids: Dictionary = {}
+	for _i: int in range(kart_count):
+		var kid: int = sp.get_u8()
+		if kid < 0 or kid >= kart_count or seen_ids.has(kid):
+			return false
+		seen_ids[kid] = true
+
+		var px: float = float(sp.get_16()) / 100.0
+		var py: float = float(sp.get_16()) / 100.0
+		var yaw_val: float = float(sp.get_16()) / 10000.0
+		var spd_val: float = float(sp.get_16()) / 100.0
+		var str_val: float = float(sp.get_16()) / 10000.0
+		var lap_val: int = sp.get_u8()
+		var cp_val: int = sp.get_u8()
+		var rank_val: int = sp.get_u8()
+		var held_val: int = sp.get_u8()
+		if held_val > int(SimConstants.PowerupType.FRIENDLY_MAGNET):
+			return false
+		var flags: int = sp.get_u8()
+		var turbo_t: float = float(sp.get_u8()) / 10.0
+		var bubble_t: float = float(sp.get_u8()) / 10.0
+		var conf_t: float = float(sp.get_u8()) / 10.0
+		var mag_t: float = float(sp.get_u8()) / 10.0
+		var boost_t: float = float(sp.get_u8()) / 10.0
+		var roll_v: float = float(sp.get_16()) / 1000.0
+		var pitch_v: float = float(sp.get_16()) / 1000.0
+		var lap_t: float = float(sp.get_u16()) / 100.0
+		var best_t: float = float(sp.get_u16()) / 100.0
+		var fin_t: float = float(sp.get_u16()) / 100.0
+		var mag_tgt: int = sp.get_8()
+		if mag_tgt < -1 or mag_tgt >= kart_count:
+			return false
+
+		parsed_karts.append({
+			"kart_id": kid,
+			"pos": Vector2(px, py),
+			"yaw": yaw_val,
+			"speed": spd_val,
+			"steer_angle": str_val,
+			"lap": lap_val,
+			"checkpoints_cleared": cp_val,
+			"rank": maxi(rank_val, 1),
+			"held_powerup": held_val,
+			"flags": flags,
+			"turbo_timer": turbo_t,
+			"bubble_timer": bubble_t,
+			"confetti_slow_timer": conf_t,
+			"magnet_timer": mag_t,
+			"boost_pad_timer": boost_t,
+			"roll_rad": roll_v,
+			"pitch_rad": pitch_v,
+			"lap_timer": lap_t,
+			"best_lap_time": best_t,
+			"finish_time": fin_t,
+			"magnet_target_id": mag_tgt,
+		})
+
+	var pad_count: int = sp.get_u8()
+	var pad_mask: int = sp.get_u16()
+	if pad_count > 16:
+		return false
+
+	var conf_count: int = sp.get_u8()
+	if conf_count > SimConstants.SNAPSHOT_MAX_CONFETTI:
+		return false
+
+	var exact_expected: int = base_bytes + conf_count * 5
+	if data.size() != exact_expected:
+		return false
+
+	var parsed_confetti: Array[Dictionary] = []
+	for _i: int in range(conf_count):
+		var cx: float = float(sp.get_16()) / 100.0
+		var cy: float = float(sp.get_16()) / 100.0
+		var rem_t: float = float(sp.get_u8()) / 10.0
+		parsed_confetti.append({
+			"pos": Vector2(cx, cy),
+			"remaining_time": rem_t,
+		})
+
+	# === All validations passed: commit state atomically ===
+	var desired_track_id: String = TrackData.TRACK_IDS[track_idx]
 	if track == null or track.track_id != desired_track_id:
 		track = TrackData.create(desired_track_id)
 		powerups.setup_from_track(track)
 		set_cones(track.get_cones())
 
+	match_epoch = snap_epoch
 	sim_tick = snap_tick
-	race_state = clampi(snap_state, 0, 4) as SimConstants.RaceState
-	governor_index = clampi(snap_gov, 0, SimConstants.GOVERNOR_COUNT - 1)
+	race_state = snap_state as SimConstants.RaceState
+	governor_index = snap_gov
 	countdown_timer = float(cd_ms) / 1000.0
 	race_elapsed = float(elapsed_cs) / 100.0
+	powerups.enabled = (race_state != SimConstants.RaceState.TUTORIAL)
+	powerups.boost_pads_enabled = (race_state != SimConstants.RaceState.TUTORIAL)
 
 	# Ensure kart array has matching slots
 	while karts.size() < kart_count:
@@ -727,35 +895,34 @@ func apply_snapshot(data: PackedByteArray) -> bool:
 		karts.resize(kart_count)
 
 	for i: int in range(kart_count):
+		var pk_d: Dictionary = parsed_karts[i]
 		var k: KartPhysics.KartState = karts[i]
-		k.kart_id = sp.get_u8()
-		var px: float = float(sp.get_16()) / 100.0
-		var py: float = float(sp.get_16()) / 100.0
-		var yaw_val: float = float(sp.get_16()) / 10000.0
-		var spd_val: float = float(sp.get_16()) / 100.0
-		var str_val: float = float(sp.get_16()) / 10000.0
+		k.kart_id = int(pk_d["kart_id"])
+		k.pos = pk_d["pos"]
+		k.yaw = float(pk_d["yaw"])
+		k.speed = float(pk_d["speed"])
+		k.steer_angle = float(pk_d["steer_angle"])
+		k.lap = int(pk_d["lap"])
+		k.checkpoints_cleared = int(pk_d["checkpoints_cleared"])
+		k.rank = int(pk_d["rank"])
+		k.held_powerup = int(pk_d["held_powerup"]) as SimConstants.PowerupType
 
-		k.pos = Vector2(px, py)
-		k.yaw = yaw_val
-		k.speed = spd_val
-		k.steer_angle = str_val
-		k.lap = sp.get_u8()
-		k.checkpoints_cleared = sp.get_u8()
-		k.rank = sp.get_u8()
-		k.held_powerup = clampi(sp.get_u8(), 0, 4) as SimConstants.PowerupType
-
-		var flags: int = sp.get_u8()
+		var flags: int = int(pk_d["flags"])
 		k.finished = (flags & (1 << 0)) != 0
 		k.braking = (flags & (1 << 1)) != 0
 		k.is_wrong_way = (flags & (1 << 2)) != 0
 
-		k.turbo_timer = float(sp.get_u8()) / 10.0
-		k.bubble_timer = float(sp.get_u8()) / 10.0
-		k.confetti_slow_timer = float(sp.get_u8()) / 10.0
-		k.magnet_timer = float(sp.get_u8()) / 10.0
-		k.boost_pad_timer = float(sp.get_u8()) / 10.0
-		k.roll_rad = float(sp.get_16()) / 1000.0
-		k.pitch_rad = float(sp.get_16()) / 1000.0
+		k.turbo_timer = float(pk_d["turbo_timer"])
+		k.bubble_timer = float(pk_d["bubble_timer"])
+		k.confetti_slow_timer = float(pk_d["confetti_slow_timer"])
+		k.magnet_timer = float(pk_d["magnet_timer"])
+		k.boost_pad_timer = float(pk_d["boost_pad_timer"])
+		k.roll_rad = float(pk_d["roll_rad"])
+		k.pitch_rad = float(pk_d["pitch_rad"])
+		k.lap_timer = float(pk_d["lap_timer"])
+		k.best_lap_time = float(pk_d["best_lap_time"])
+		k.finish_time = float(pk_d["finish_time"])
+		k.magnet_target_id = int(pk_d["magnet_target_id"])
 
 		var proj: TrackData.ProjectionResult = track.project_point_with_hint(k.pos, k.track_s)
 		k.track_s = proj.s
@@ -764,23 +931,17 @@ func apply_snapshot(data: PackedByteArray) -> bool:
 		k.orientation = KartPhysics.classify_orientation(k.forward_2d(), camera_forward_2d)
 
 	# Restore item pad active states
-	var pad_count: int = sp.get_u8()
-	var pad_mask: int = sp.get_u16()
 	for i: int in range(mini(pad_count, powerups.item_pads.size())):
 		powerups.item_pads[i].active = (pad_mask & (1 << i)) != 0
 
 	# Restore active confetti patches
-	var conf_count: int = sp.get_u8()
-	if sp.get_available_bytes() < conf_count * 5:
-		return false
 	powerups.confetti_patches.clear()
-	for i: int in range(conf_count):
+	for i: int in range(parsed_confetti.size()):
+		var pc: Dictionary = parsed_confetti[i]
 		var patch := PowerupSystem.ConfettiPatchState.new()
 		patch.patch_id = i + 1
-		var cx: float = float(sp.get_16()) / 100.0
-		var cy: float = float(sp.get_16()) / 100.0
-		patch.pos = Vector2(cx, cy)
-		patch.remaining_time = float(sp.get_u8()) / 10.0
+		patch.pos = pc["pos"]
+		patch.remaining_time = float(pc["remaining_time"])
 		patch.grace_timer = 0.0
 		powerups.confetti_patches.append(patch)
 

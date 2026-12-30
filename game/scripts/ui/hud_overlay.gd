@@ -387,12 +387,12 @@ class GimbalWidget:
 		draw_arc(Vector2(cx, cy), 10.0, 0.0, TAU, 20, Color(0.75, 0.84, 0.94, 0.22), 1.0, true)
 
 		var travel_x: float = well.size.x * 0.40
-		var travel_y: float = well.size.y * 0.39
+		var travel_y: float = well.size.y * 0.29
 
 		if is_throttle:
 			var slot_w: float = 34.0
-			var slot_h: float = well.size.y - 18.0
-			var slot_top: float = well.position.y + 9.0
+			var slot_h: float = well.size.y - 36.0
+			var slot_top: float = well.position.y + 18.0
 			draw_style_box(_slot_a_box, Rect2(Vector2(cx - slot_w * 0.5, slot_top), Vector2(slot_w, slot_h * 0.5)))
 			draw_style_box(_slot_b_box, Rect2(Vector2(cx - slot_w * 0.5, cy), Vector2(slot_w, slot_h * 0.5)))
 
@@ -407,8 +407,8 @@ class GimbalWidget:
 			# Neutral bar
 			draw_line(Vector2(well.position.x + 12.0, cy), Vector2(well.end.x - 12.0, cy), Color(0.84, 0.90, 0.96, 0.46), 1.6, true)
 
-			draw_string(font, Vector2(well.position.x, well.position.y + 16.0), "FWD", HORIZONTAL_ALIGNMENT_CENTER, well.size.x, 11, Color(0.56, 0.96, 0.68))
-			draw_string(font, Vector2(well.position.x, well.end.y - 6.0), "BRK/REV", HORIZONTAL_ALIGNMENT_CENTER, well.size.x, 10, Color(1.0, 0.78, 0.42))
+			draw_string(font, Vector2(well.position.x, well.position.y + 13.0), "FWD", HORIZONTAL_ALIGNMENT_CENTER, well.size.x, 11, Color(0.56, 0.96, 0.68))
+			draw_string(font, Vector2(well.position.x, well.end.y - 4.0), "BRK/REV", HORIZONTAL_ALIGNMENT_CENTER, well.size.x, 10, Color(1.0, 0.78, 0.42))
 		else:
 			var slot_h: float = 36.0
 			var slot_w: float = well.size.x - 18.0
@@ -566,6 +566,7 @@ var _countdown_sub_lbl: Label
 # Runtime animation & multi-touch state
 var _anim_time: float = 0.0
 var _touch_visible: bool = false
+var _touch_powerups_allowed: bool = true
 var _touch_powerup_finger: int = -1
 var _touch_powerup_held: bool = false
 var _touch_powerup_latched: bool = false
@@ -588,10 +589,13 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not visible:
+	if not visible or not _touch_visible:
 		return
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
-		_handle_multitouch_event(event)
+		if _handle_multitouch_event(event):
+			var vp: Viewport = get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
 
 
 ## Public entry point so automated tests or parent nodes can also route touch events.
@@ -600,6 +604,8 @@ func handle_touch_event(event: InputEvent) -> bool:
 
 
 func _handle_multitouch_event(event: InputEvent) -> bool:
+	if not _touch_visible:
+		return false
 	var handled: bool = false
 	if _throttle_gimbal != null and _throttle_gimbal.handle_touch_event(event):
 		handled = true
@@ -657,6 +663,8 @@ func set_touch_visible(p_visible: bool) -> void:
 	if _touch_visible == p_visible:
 		return
 	_touch_visible = p_visible
+	if not _touch_visible:
+		reset_touch_state()
 	_apply_touch_layout()
 
 
@@ -677,7 +685,7 @@ func _apply_touch_layout() -> void:
 	_steer_gimbal.offset_top = -14.0 - g_sz
 
 	if _touch_powerup_btn != null:
-		_touch_powerup_btn.visible = _touch_visible
+		_touch_powerup_btn.visible = _touch_visible and _touch_powerups_allowed
 		_touch_powerup_btn.offset_bottom = -26.0 - g_sz
 		_touch_powerup_btn.offset_top = -84.0 - g_sz
 	if _hint_panel != null:
@@ -728,23 +736,56 @@ func update_hud(
 
 	# --- TOP-LEFT CARD ---
 	var track_title: String = world.track.display_name if world.track != null else "Backyard Oval"
+	var lesson_id: int = int(_read_prop(lesson_hud, "lesson_id", 1)) if in_tutorial else 0
+	var is_non_lap_lesson: bool = in_tutorial and (lesson_id == 1 or lesson_id == 2 or lesson_id == 3 or lesson_id == 5)
 	if in_tutorial:
-		var lid: int = int(_read_prop(lesson_hud, "lesson_id", 1))
-		_tl_title_lbl.text = "RC SCHOOL  |  LESSON %d" % lid
+		_tl_title_lbl.text = "RC SCHOOL  |  LESSON %d" % lesson_id
 	else:
 		_tl_title_lbl.text = track_title.to_upper()
 
-	var total_cps: int = world.track.get_checkpoints().size() if world.track != null else 4
-	if world.race_state == SimConstants.RaceState.FREE_DRIVE:
-		_tl_lap_lbl.text = "LAP %d" % primary_kart.lap
+	if is_non_lap_lesson:
+		var l_done: int = int(_read_prop(lesson_hud, "objectives_done", 0))
+		var l_total: int = maxi(int(_read_prop(lesson_hud, "objectives_total", 1)), 1)
+		var l_elapsed: float = float(_read_prop(lesson_hud, "elapsed_s", 0.0))
+		var l_bumps: int = int(_read_prop(lesson_hud, "wall_bumps", 0))
+		match lesson_id:
+			1:
+				_tl_lap_lbl.text = "PADS %d/%d" % [l_done, l_total]
+				_tl_cp_dots.set_progress(l_done, l_total)
+				_tl_cp_lbl.text = "STOP & HOLD"
+			2:
+				_tl_lap_lbl.text = "STARS %d/%d" % [l_done, l_total]
+				_tl_cp_dots.set_progress(l_done, l_total)
+				_tl_cp_lbl.text = ""
+			3:
+				var p_idx: int = clampi(int(_read_prop(lesson_hud, "pass_index", 0)), 0, 2)
+				var p_letters: Array[String] = ["A", "B", "C"]
+				var gate_in_pass: int = clampi(l_done - p_idx * 3, 0, 3)
+				_tl_lap_lbl.text = "PASS %s" % p_letters[p_idx]
+				_tl_cp_dots.set_progress(gate_in_pass, 3)
+				_tl_cp_lbl.text = "GATE %d/3" % gate_in_pass
+			_:
+				if l_done < 5:
+					_tl_lap_lbl.text = "SLALOM %d/5" % l_done
+					_tl_cp_dots.set_progress(l_done, 5)
+					_tl_cp_lbl.text = "CONES"
+				else:
+					_tl_lap_lbl.text = "GARAGE BAY"
+					_tl_cp_dots.set_progress(5, 5)
+					_tl_cp_lbl.text = "HOLD 1.5s"
+		_tl_time_lbl.text = "TIME %s   BUMPS %d" % [_format_time(l_elapsed), l_bumps]
 	else:
-		_tl_lap_lbl.text = "LAP %d/%d" % [mini(primary_kart.lap, world.target_laps), world.target_laps]
+		var total_cps: int = world.track.get_checkpoints().size() if world.track != null else 4
+		if world.race_state == SimConstants.RaceState.FREE_DRIVE:
+			_tl_lap_lbl.text = "LAP %d" % primary_kart.lap
+		else:
+			_tl_lap_lbl.text = "LAP %d/%d" % [mini(primary_kart.lap, world.target_laps), world.target_laps]
 
-	_tl_cp_dots.set_progress(primary_kart.checkpoints_cleared, total_cps)
-	_tl_cp_lbl.text = "CP %d/%d" % [primary_kart.checkpoints_cleared, total_cps]
+		_tl_cp_dots.set_progress(primary_kart.checkpoints_cleared, total_cps)
+		_tl_cp_lbl.text = "CP %d/%d" % [primary_kart.checkpoints_cleared, total_cps]
 
-	var best_str: String = "--:--.-" if primary_kart.best_lap_time <= 0.0 else _format_time(primary_kart.best_lap_time)
-	_tl_time_lbl.text = "TIME %s   BEST %s" % [_format_time(primary_kart.lap_timer), best_str]
+		var best_str: String = "--:--.-" if primary_kart.best_lap_time <= 0.0 else _format_time(primary_kart.best_lap_time)
+		_tl_time_lbl.text = "TIME %s   BEST %s" % [_format_time(primary_kart.lap_timer), best_str]
 
 	# Position pill in multi-kart races
 	var show_pos: bool = is_race_mode and world.karts.size() > 1
@@ -791,7 +832,7 @@ func update_hud(
 	_tr_gov_dots.set_level(gov_idx)
 
 	var cam_short: String = camera_name if not camera_name.is_empty() else "Fixed Overhead"
-	_tr_cam_btn.text = "[C] %s" % cam_short
+	_tr_cam_btn.text = cam_short if _touch_visible else ("[C] %s" % cam_short)
 	_tr_input_lbl.text = source_label
 	_tr_perf_lbl.text = "%d FPS | %.1f ms" % [int(round(fps)), frame_ms]
 
@@ -802,41 +843,48 @@ func update_hud(
 	_throttle_gimbal.set_state(cond_t, raw_t, ghost_on, ghost_thr, source_label, _anim_time, _touch_visible)
 	_steer_gimbal.set_state(cond_s, raw_s, ghost_on, ghost_str, source_label, _anim_time, _touch_visible)
 
-	# --- TOUCH POWER-UP BUTTON ---
-	if _touch_visible and _touch_powerup_btn != null:
-		var held_pu: int = int(primary_kart.held_powerup)
-		_touch_powerup_icon.set_state(held_pu, _anim_time)
-		if held_pu != SimConstants.PowerupType.NONE:
-			_touch_powerup_lbl.text = SimConstants.powerup_name(primary_kart.held_powerup).to_upper()
-			var p_glow: float = 0.5 + 0.5 * sin(_anim_time * 7.0)
-			_touch_powerup_style.bg_color = Color(0.14, 0.44 + 0.14 * p_glow, 0.34, 0.94)
-			_touch_powerup_style.border_color = Color(1.0, 0.84, 0.24, 1.0)
+	# --- TOUCH POWER-UP BUTTON (hidden automatically when power-ups are disabled, e.g. Lessons 1-5) ---
+	_touch_powerups_allowed = world.powerups.enabled or primary_kart.held_powerup != SimConstants.PowerupType.NONE
+	var show_touch_pu: bool = _touch_visible and _touch_powerups_allowed
+	if _touch_powerup_btn != null:
+		_touch_powerup_btn.visible = show_touch_pu
+		if not show_touch_pu:
+			_touch_powerup_finger = -1
+			_touch_powerup_held = false
+			_touch_powerup_latched = false
 		else:
-			_touch_powerup_lbl.text = "POWER-UP"
-			_touch_powerup_style.bg_color = Color(0.10, 0.14, 0.20, 0.78)
-			_touch_powerup_style.border_color = Color(0.46, 0.56, 0.68, 0.42)
+			var held_pu: int = int(primary_kart.held_powerup)
+			_touch_powerup_icon.set_state(held_pu, _anim_time)
+			if held_pu != SimConstants.PowerupType.NONE:
+				_touch_powerup_lbl.text = SimConstants.powerup_name(primary_kart.held_powerup).to_upper()
+				var p_glow: float = 0.5 + 0.5 * sin(_anim_time * 7.0)
+				_touch_powerup_style.bg_color = Color(0.14, 0.44 + 0.14 * p_glow, 0.34, 0.94)
+				_touch_powerup_style.border_color = Color(1.0, 0.84, 0.24, 1.0)
+			else:
+				_touch_powerup_lbl.text = "POWER-UP"
+				_touch_powerup_style.bg_color = Color(0.10, 0.14, 0.20, 0.78)
+				_touch_powerup_style.border_color = Color(0.46, 0.56, 0.68, 0.42)
 
-	# --- BOTTOM-CENTRE: TUTORIAL BANNER vs 1P POWER-UP vs 2-4P CARDS ---
+	# --- TOP-CENTRE TUTORIAL BANNER + BOTTOM-CENTRE 1P POWER-UP / 2-4P CARDS ---
 	var human_karts: Array[KartPhysics.KartState] = []
 	for k: KartPhysics.KartState in world.karts:
 		if k.control_type == SimConstants.ControlType.HUMAN or k.control_type == SimConstants.ControlType.REMOTE:
 			human_karts.append(k)
 
+	_tutorial_panel.visible = in_tutorial
 	if in_tutorial:
-		_tutorial_panel.visible = true
-		_powerup_panel.visible = false
-		_mp_cards_hbox.visible = false
 		_update_tutorial_banner(lesson_hud)
-	elif human_karts.size() >= 2:
-		_tutorial_panel.visible = false
+
+	if human_karts.size() >= 2:
 		_powerup_panel.visible = false
 		_mp_cards_hbox.visible = true
 		_update_multiplayer_cards(world, human_karts)
 	else:
-		_tutorial_panel.visible = false
 		_mp_cards_hbox.visible = false
-		_powerup_panel.visible = world.powerups.enabled or primary_kart.held_powerup != SimConstants.PowerupType.NONE
-		_update_powerup_card(primary_kart)
+		# Hide redundant bottom-centre 1P power-up card in touch mode (right-hand button shows it)
+		_powerup_panel.visible = (not _touch_visible) and _touch_powerups_allowed
+		if _powerup_panel.visible:
+			_update_powerup_card(primary_kart)
 
 	# --- COUNTDOWN 3 - 2 - 1 - GO! OVERLAY ---
 	_update_countdown_overlay(world)
@@ -846,26 +894,26 @@ func _update_orientation_pill(orient: SimConstants.OrientationState) -> void:
 	match orient:
 		SimConstants.OrientationState.AWAY:
 			_orient_lbl.text = "AWAY"
-			_orient_lbl.add_theme_font_size_override("font_size", 16)
-			_orient_style.bg_color = Color(0.06, 0.34, 0.28, 0.86)
+			_orient_lbl.add_theme_font_size_override("font_size", 15)
+			_orient_style.bg_color = Color(0.06, 0.34, 0.28, 0.88)
 			_orient_style.border_color = Color(0.24, 0.86, 0.64, 0.86)
 			_orient_style.set_border_width_all(2)
-			_orient_panel.custom_minimum_size = Vector2(220.0, 38.0)
+			_orient_panel.custom_minimum_size = Vector2(210.0, 34.0)
 		SimConstants.OrientationState.SIDEWAYS:
 			_orient_lbl.text = "SIDEWAYS"
-			_orient_lbl.add_theme_font_size_override("font_size", 16)
+			_orient_lbl.add_theme_font_size_override("font_size", 15)
 			_orient_style.bg_color = Color(0.46, 0.30, 0.06, 0.90)
 			_orient_style.border_color = Color(0.98, 0.72, 0.20, 0.94)
 			_orient_style.set_border_width_all(2)
-			_orient_panel.custom_minimum_size = Vector2(240.0, 38.0)
+			_orient_panel.custom_minimum_size = Vector2(226.0, 34.0)
 		SimConstants.OrientationState.TOWARD:
 			var pulse: float = 0.5 + 0.5 * sin(_anim_time * 8.5)
 			_orient_lbl.text = "TOWARD - FLIP! (FOLLOW CAR COLOURS)"
-			_orient_lbl.add_theme_font_size_override("font_size", 17)
+			_orient_lbl.add_theme_font_size_override("font_size", 16)
 			_orient_style.bg_color = Color(0.82 + 0.14 * pulse, 0.18 + 0.12 * pulse, 0.09, 0.96)
 			_orient_style.border_color = Color(1.0, 0.80 + 0.16 * pulse, 0.22, 1.0)
 			_orient_style.set_border_width_all(3)
-			_orient_panel.custom_minimum_size = Vector2(430.0, 42.0)
+			_orient_panel.custom_minimum_size = Vector2(416.0, 36.0)
 
 
 func _update_tutorial_banner(lesson_hud: Variant) -> void:
@@ -1098,12 +1146,12 @@ func _build_top_center_pills() -> void:
 	var holder := VBoxContainer.new()
 	holder.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	holder.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	holder.offset_left = -230.0
-	holder.offset_right = 230.0
-	holder.offset_top = 12.0
-	holder.offset_bottom = 110.0
+	holder.offset_left = -268.0
+	holder.offset_right = 268.0
+	holder.offset_top = 8.0
+	holder.offset_bottom = 166.0
 	holder.alignment = BoxContainer.ALIGNMENT_BEGIN
-	holder.add_theme_constant_override("separation", 6)
+	holder.add_theme_constant_override("separation", 4)
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(holder)
 
@@ -1113,16 +1161,16 @@ func _build_top_center_pills() -> void:
 
 	_orient_panel = PanelContainer.new()
 	_orient_style = StyleBoxFlat.new()
-	_orient_style.bg_color = Color(0.06, 0.34, 0.28, 0.86)
+	_orient_style.bg_color = Color(0.06, 0.34, 0.28, 0.88)
 	_orient_style.border_color = Color(0.24, 0.86, 0.64, 0.86)
 	_orient_style.set_border_width_all(2)
-	_orient_style.set_corner_radius_all(20)
-	_orient_style.content_margin_left = 20
-	_orient_style.content_margin_right = 20
-	_orient_style.content_margin_top = 6
-	_orient_style.content_margin_bottom = 6
+	_orient_style.set_corner_radius_all(18)
+	_orient_style.content_margin_left = 18
+	_orient_style.content_margin_right = 18
+	_orient_style.content_margin_top = 4
+	_orient_style.content_margin_bottom = 4
 	_orient_panel.add_theme_stylebox_override("panel", _orient_style)
-	_orient_panel.custom_minimum_size = Vector2(220.0, 38.0)
+	_orient_panel.custom_minimum_size = Vector2(210.0, 34.0)
 	_orient_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	orient_center.add_child(_orient_panel)
 
@@ -1130,9 +1178,81 @@ func _build_top_center_pills() -> void:
 	_orient_lbl.text = "AWAY"
 	_orient_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_orient_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_orient_lbl.add_theme_font_size_override("font_size", 16)
+	_orient_lbl.add_theme_font_size_override("font_size", 15)
 	_orient_lbl.add_theme_color_override("font_color", Color.WHITE)
 	_orient_panel.add_child(_orient_lbl)
+
+	# Compact frosted-glass Tutorial Prompt Banner docked cleanly beneath Orientation Pill
+	# (keeps Lesson 5's blue Driveway Garage Bay & south Timber Driver's Stand 100% unobstructed!)
+	_tutorial_panel = _make_glass_panel(12, 12, 5, 5)
+	var tut_style := (_tutorial_panel.get_theme_stylebox("panel") as StyleBoxFlat).duplicate() as StyleBoxFlat
+	tut_style.bg_color = Color(0.07, 0.11, 0.18, 0.86)
+	tut_style.border_color = Color(1.0, 0.82, 0.24, 0.80)
+	tut_style.set_border_width_all(2)
+	tut_style.set_corner_radius_all(12)
+	_tutorial_panel.add_theme_stylebox_override("panel", tut_style)
+	_tutorial_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tutorial_panel.visible = false
+	_tutorial_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_tutorial_panel)
+
+	var tut_vbox := VBoxContainer.new()
+	tut_vbox.add_theme_constant_override("separation", 2)
+	tut_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tutorial_panel.add_child(tut_vbox)
+
+	var tut_top := HBoxContainer.new()
+	tut_top.add_theme_constant_override("separation", 8)
+	tut_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tut_vbox.add_child(tut_top)
+
+	_tut_title_lbl = Label.new()
+	_tut_title_lbl.text = "Lesson 1: Straight and Stop"
+	_tut_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tut_title_lbl.add_theme_font_size_override("font_size", 12)
+	_tut_title_lbl.add_theme_color_override("font_color", COLOR_GOLD)
+	tut_top.add_child(_tut_title_lbl)
+
+	_tut_count_lbl = Label.new()
+	_tut_count_lbl.text = "0 / 3"
+	_tut_count_lbl.add_theme_font_size_override("font_size", 12)
+	_tut_count_lbl.add_theme_color_override("font_color", COLOR_EMERALD)
+	tut_top.add_child(_tut_count_lbl)
+
+	_tut_stars = StarRowWidget.new(3, 6.5, 16.0)
+	_tut_stars.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tut_top.add_child(_tut_stars)
+
+	_tut_prompt_lbl = Label.new()
+	_tut_prompt_lbl.text = "Push the left stick up slowly and stop inside the green pad!"
+	_tut_prompt_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tut_prompt_lbl.add_theme_font_size_override("font_size", 13)
+	_tut_prompt_lbl.add_theme_color_override("font_color", Color.WHITE)
+	tut_vbox.add_child(_tut_prompt_lbl)
+
+	_tut_sub_lbl = Label.new()
+	_tut_sub_lbl.text = ""
+	_tut_sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tut_sub_lbl.add_theme_font_size_override("font_size", 11)
+	_tut_sub_lbl.add_theme_color_override("font_color", Color(0.68, 0.86, 1.0))
+	_tut_sub_lbl.visible = false
+	tut_vbox.add_child(_tut_sub_lbl)
+
+	_tut_progress_bar = ProgressBar.new()
+	_tut_progress_bar.min_value = 0.0
+	_tut_progress_bar.max_value = 100.0
+	_tut_progress_bar.value = 0.0
+	_tut_progress_bar.show_percentage = false
+	_tut_progress_bar.custom_minimum_size = Vector2(0.0, 6.0)
+	var pb_bg := StyleBoxFlat.new()
+	pb_bg.bg_color = Color(0.16, 0.22, 0.30, 0.90)
+	pb_bg.set_corner_radius_all(3)
+	var pb_fill := StyleBoxFlat.new()
+	pb_fill.bg_color = Color(0.22, 0.88, 0.56, 0.96)
+	pb_fill.set_corner_radius_all(3)
+	_tut_progress_bar.add_theme_stylebox_override("background", pb_bg)
+	_tut_progress_bar.add_theme_stylebox_override("fill", pb_fill)
+	tut_vbox.add_child(_tut_progress_bar)
 
 	var ww_center := CenterContainer.new()
 	ww_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1162,14 +1282,14 @@ func _build_top_center_pills() -> void:
 
 
 func _build_top_right_card() -> void:
-	var panel := _make_glass_panel(14, 14, 8, 8)
+	var panel := _make_glass_panel(12, 12, 8, 8)
 	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	panel.offset_right = -14.0
-	panel.offset_left = -364.0
+	panel.offset_left = -354.0
 	panel.offset_top = 12.0
 	panel.offset_bottom = 96.0
-	panel.custom_minimum_size = Vector2(344.0, 78.0)
+	panel.custom_minimum_size = Vector2(336.0, 78.0)
 	_root.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -1245,6 +1365,7 @@ func _build_bottom_gimbals_and_touch() -> void:
 	_root.add_child(_steer_gimbal)
 
 	# Large thumb-reachable Touch Power-Up button above right gimbal
+	# Driven strictly by _handle_multitouch_event() so finger lift never double-fires via Button.pressed.
 	_touch_powerup_btn = Button.new()
 	_touch_powerup_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	_touch_powerup_btn.offset_right = -16.0
@@ -1253,6 +1374,7 @@ func _build_bottom_gimbals_and_touch() -> void:
 	_touch_powerup_btn.offset_top = -288.0
 	_touch_powerup_btn.custom_minimum_size = Vector2(166.0, 58.0)
 	_touch_powerup_btn.focus_mode = Control.FOCUS_NONE
+	_touch_powerup_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_touch_powerup_btn.visible = false
 	_touch_powerup_style = StyleBoxFlat.new()
 	_touch_powerup_style.bg_color = Color(0.10, 0.14, 0.20, 0.84)
@@ -1262,10 +1384,6 @@ func _build_bottom_gimbals_and_touch() -> void:
 	_touch_powerup_btn.add_theme_stylebox_override("normal", _touch_powerup_style)
 	_touch_powerup_btn.add_theme_stylebox_override("hover", _touch_powerup_style)
 	_touch_powerup_btn.add_theme_stylebox_override("pressed", _touch_powerup_style)
-	_touch_powerup_btn.pressed.connect(func() -> void:
-		_touch_powerup_latched = true
-		touch_powerup_pressed.emit()
-	)
 	_root.add_child(_touch_powerup_btn)
 
 	var pu_hbox := HBoxContainer.new()
@@ -1292,83 +1410,14 @@ func _build_bottom_center_stack() -> void:
 	stack.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	stack.offset_left = -310.0
 	stack.offset_right = 310.0
-	stack.offset_top = -170.0
-	stack.offset_bottom = -10.0
+	stack.offset_top = -120.0
+	stack.offset_bottom = -6.0
 	stack.alignment = BoxContainer.ALIGNMENT_END
-	stack.add_theme_constant_override("separation", 8)
+	stack.add_theme_constant_override("separation", 6)
 	stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(stack)
 
-	# 1. Tutorial Prompt Banner
-	_tutorial_panel = _make_glass_panel(16, 16, 10, 10)
-	var tut_style := (_tutorial_panel.get_theme_stylebox("panel") as StyleBoxFlat).duplicate() as StyleBoxFlat
-	tut_style.bg_color = Color(0.07, 0.11, 0.18, 0.90)
-	tut_style.border_color = Color(1.0, 0.82, 0.24, 0.78)
-	tut_style.set_border_width_all(2)
-	_tutorial_panel.add_theme_stylebox_override("panel", tut_style)
-	_tutorial_panel.visible = false
-	_tutorial_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stack.add_child(_tutorial_panel)
-
-	var tut_vbox := VBoxContainer.new()
-	tut_vbox.add_theme_constant_override("separation", 4)
-	tut_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_tutorial_panel.add_child(tut_vbox)
-
-	var tut_top := HBoxContainer.new()
-	tut_top.add_theme_constant_override("separation", 10)
-	tut_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tut_vbox.add_child(tut_top)
-
-	_tut_title_lbl = Label.new()
-	_tut_title_lbl.text = "Lesson 1: Straight and Stop"
-	_tut_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tut_title_lbl.add_theme_font_size_override("font_size", 13)
-	_tut_title_lbl.add_theme_color_override("font_color", COLOR_GOLD)
-	tut_top.add_child(_tut_title_lbl)
-
-	_tut_count_lbl = Label.new()
-	_tut_count_lbl.text = "0 / 3"
-	_tut_count_lbl.add_theme_font_size_override("font_size", 13)
-	_tut_count_lbl.add_theme_color_override("font_color", COLOR_EMERALD)
-	tut_top.add_child(_tut_count_lbl)
-
-	_tut_stars = StarRowWidget.new(3, 8.5, 20.0)
-	_tut_stars.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	tut_top.add_child(_tut_stars)
-
-	_tut_prompt_lbl = Label.new()
-	_tut_prompt_lbl.text = "Push the left stick up slowly and stop inside the green pad!"
-	_tut_prompt_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tut_prompt_lbl.add_theme_font_size_override("font_size", 15)
-	_tut_prompt_lbl.add_theme_color_override("font_color", Color.WHITE)
-	tut_vbox.add_child(_tut_prompt_lbl)
-
-	_tut_sub_lbl = Label.new()
-	_tut_sub_lbl.text = ""
-	_tut_sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tut_sub_lbl.add_theme_font_size_override("font_size", 12)
-	_tut_sub_lbl.add_theme_color_override("font_color", Color(0.68, 0.86, 1.0))
-	_tut_sub_lbl.visible = false
-	tut_vbox.add_child(_tut_sub_lbl)
-
-	_tut_progress_bar = ProgressBar.new()
-	_tut_progress_bar.min_value = 0.0
-	_tut_progress_bar.max_value = 100.0
-	_tut_progress_bar.value = 0.0
-	_tut_progress_bar.show_percentage = false
-	_tut_progress_bar.custom_minimum_size = Vector2(0.0, 9.0)
-	var pb_bg := StyleBoxFlat.new()
-	pb_bg.bg_color = Color(0.16, 0.22, 0.30, 0.90)
-	pb_bg.set_corner_radius_all(4)
-	var pb_fill := StyleBoxFlat.new()
-	pb_fill.bg_color = Color(0.22, 0.88, 0.56, 0.96)
-	pb_fill.set_corner_radius_all(4)
-	_tut_progress_bar.add_theme_stylebox_override("background", pb_bg)
-	_tut_progress_bar.add_theme_stylebox_override("fill", pb_fill)
-	tut_vbox.add_child(_tut_progress_bar)
-
-	# 2. 1P Held Power-Up Card
+	# 1. 1P Held Power-Up Card (desktop only; hidden during touch mode and Lessons 1-5)
 	var pu_center := CenterContainer.new()
 	pu_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stack.add_child(pu_center)
@@ -1487,7 +1536,7 @@ func _build_bottom_center_stack() -> void:
 	hint_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stack.add_child(hint_center)
 
-	_hint_panel = _make_glass_panel(14, 14, 4, 4)
+	_hint_panel = _make_glass_panel(12, 12, 2, 2)
 	_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint_center.add_child(_hint_panel)
 

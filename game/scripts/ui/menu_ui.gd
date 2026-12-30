@@ -20,6 +20,7 @@ signal save_calibration(profile_dict: Dictionary)
 signal close_calibration()
 signal lan_host_requested(player_name: String, track_id: String, governor_idx: int)
 signal lan_join_requested(ip: String, port: int, player_name: String)
+signal lan_lobby_config_changed(track_id: String, governor_idx: int)
 signal lan_start_match()
 signal lan_leave()
 signal resume_requested()
@@ -302,10 +303,16 @@ class DualGimbalPreviewWidget:
 	var raw_throttle: float = 0.0
 	var steer_val: float = 0.0
 	var raw_steer: float = 0.0
+	var _box: StyleBoxFlat
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(310.0, 146.0)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_box = StyleBoxFlat.new()
+		_box.bg_color = Color(0.05, 0.08, 0.13, 0.96)
+		_box.border_color = Color(0.46, 0.58, 0.72, 0.58)
+		_box.set_border_width_all(1)
+		_box.set_corner_radius_all(12)
 
 	func set_values(p_thr: float, p_raw_thr: float, p_str: float, p_raw_str: float) -> void:
 		throttle_val = clampf(p_thr, -1.0, 1.0)
@@ -323,12 +330,7 @@ class DualGimbalPreviewWidget:
 		_draw_one(Rect2(Vector2(box_w + gap, 0.0), Vector2(box_w, box_h)), false, steer_val, raw_steer, font)
 
 	func _draw_one(rect: Rect2, is_thr: bool, val: float, raw_v: float, font: Font) -> void:
-		var box := StyleBoxFlat.new()
-		box.bg_color = Color(0.05, 0.08, 0.13, 0.96)
-		box.border_color = Color(0.46, 0.58, 0.72, 0.58)
-		box.set_border_width_all(1)
-		box.set_corner_radius_all(12)
-		draw_style_box(box, rect)
+		draw_style_box(_box, rect)
 		var title: String = "THROTTLE" if is_thr else "STEER (L/R)"
 		draw_string(font, Vector2(rect.position.x, rect.position.y + 16.0), title, HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, 11, TEXT_PRIMARY)
 
@@ -408,6 +410,9 @@ var _rs_lap_btns: Dictionary = {}    # laps -> Button
 var _rs_powerups_btn: Button
 var _rs_catchup_btn: Button
 var _rs_cap_note_lbl: Label
+var _rs_ctrl_note_lbl: Label
+var _rs_connected_hid_count: int = 0
+var _rs_touch_active: bool = false
 
 # Calibration wizard refs
 var _cal_wizard_ref: CalibrationWizard = null
@@ -446,6 +451,7 @@ var _lan_is_joined: bool = false
 
 # Pause screen refs
 var _pause_subtitle_lbl: Label
+var _pause_rst_btn: Button
 var _pause_cam_btn: Button
 
 # Results screen refs
@@ -464,6 +470,7 @@ var _res_podium_vbox: VBoxContainer
 var _res_race_again_btn: Button
 var _res_change_track_btn: Button
 var _res_active_lesson_id: int = 1
+var _res_is_lan: bool = false
 
 # Parent corner refs
 var _pc_cap_btns: Array[Button] = []
@@ -609,28 +616,40 @@ func apply_parent_settings(settings: Dictionary) -> void:
 	_refresh_lesson_picker()
 
 
+func update_race_setup_devices(hid_count: int, touch_active: bool = false) -> void:
+	_rs_connected_hid_count = maxi(hid_count, 0)
+	_rs_touch_active = touch_active
+	_refresh_race_setup_buttons()
+
+
 ## Live update hook called each frame while `calibration` screen is open.
 ## Accepts either a CalibrationWizard instance OR its get_status_dict() Dictionary.
 func update_calibration(
 	status_or_wizard: Variant,
 	device_list: Array = [],
-	selected_device_id: int = -1
+	selected_device_id: int = -2
 ) -> void:
 	if _cal_title_lbl == null:
 		return
 
-	if not device_list.is_empty():
+	if selected_device_id != -2 or not device_list.is_empty():
 		_refresh_calibration_device_list(device_list, selected_device_id)
+
+	var explicit_no_device: bool = (selected_device_id == -1)
 
 	var st: Dictionary = {}
 	if status_or_wizard is CalibrationWizard:
 		_cal_wizard_ref = status_or_wizard as CalibrationWizard
 		st = _cal_wizard_ref.get_status_dict()
-		if not _cal_wizard_ref.device_name.is_empty():
+		if explicit_no_device:
+			_cal_device_lbl.text = "Controller: Plug in T12 USB-C (HID) or Gamepad"
+		elif not _cal_wizard_ref.device_name.is_empty():
 			_cal_device_lbl.text = "Controller: %s" % _cal_wizard_ref.device_name
 	elif status_or_wizard is Dictionary:
 		st = status_or_wizard as Dictionary
-		if st.has("device_name") and not String(st["device_name"]).is_empty():
+		if explicit_no_device:
+			_cal_device_lbl.text = "Controller: Plug in T12 USB-C (HID) or Gamepad"
+		elif st.has("device_name") and not String(st["device_name"]).is_empty():
 			_cal_device_lbl.text = "Controller: %s" % String(st["device_name"])
 	else:
 		return
@@ -707,7 +726,8 @@ func update_calibration(
 	else:
 		_cal_next_btn.visible = false
 
-	_cal_save_btn.disabled = (not is_done) and (_cal_wizard_ref == null or _cal_wizard_ref.built_profile == null)
+	_cal_next_btn.disabled = explicit_no_device
+	_cal_save_btn.disabled = explicit_no_device or ((not is_done) and (_cal_wizard_ref == null or _cal_wizard_ref.built_profile == null))
 
 
 ## Live update hook for LAN lobby state (host code, IP, players, discovered rooms).
@@ -727,6 +747,18 @@ func update_lan_lobby(lobby_state: Dictionary) -> void:
 	_lan_host_active_box.visible = _lan_is_hosting
 	_lan_room_code_lbl.text = "ROOM %s" % room_code
 	_lan_host_addr_lbl.text = "Local Wi-Fi Address: %s : %d" % [local_ip, port]
+
+	var client_locked: bool = _lan_is_joined and not _lan_is_hosting
+	_lan_track_option.disabled = client_locked
+	_lan_gov_option.disabled = client_locked
+	if client_locked:
+		var l_tid: String = String(lobby_state.get("track_id", ""))
+		for ti: int in range(TRACK_CATALOG.size()):
+			if String(TRACK_CATALOG[ti]["id"]) == l_tid:
+				_lan_track_option.select(ti)
+				break
+		if lobby_state.has("governor_index"):
+			_lan_gov_option.select(clampi(int(lobby_state["governor_index"]), 0, SimConstants.GOVERNOR_COUNT - 1))
 
 	# Connected players list
 	for child: Node in _lan_players_vbox.get_children():
@@ -1334,6 +1366,15 @@ func _build_race_setup_screen() -> Control:
 		laph.add_child(lb)
 		_rs_lap_btns[l_cnt] = lb
 
+	# Friendly controller-count helper row for 2-4P shared-screen setup
+	_rs_ctrl_note_lbl = Label.new()
+	_rs_ctrl_note_lbl.text = ""
+	_rs_ctrl_note_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_rs_ctrl_note_lbl.add_theme_font_size_override("font_size", 13)
+	_rs_ctrl_note_lbl.add_theme_color_override("font_color", TEXT_MUTED)
+	_rs_ctrl_note_lbl.visible = false
+	body.add_child(_rs_ctrl_note_lbl)
+
 	# Fun Toggles Row
 	var toggles_row := HBoxContainer.new()
 	toggles_row.add_theme_constant_override("separation", 12)
@@ -1543,8 +1584,6 @@ func _build_calibration_screen() -> Control:
 	var restart_btn := _make_button("Restart Wizard", ACCENT_SLATE, 15, Vector2(150.0, 46.0))
 	restart_btn.pressed.connect(func() -> void:
 		_click()
-		if _cal_wizard_ref != null:
-			_cal_wizard_ref.reset()
 		calibration_action.emit("restart", {})
 	)
 	actions.add_child(restart_btn)
@@ -1556,12 +1595,11 @@ func _build_calibration_screen() -> Control:
 	_cal_next_btn = _make_button("Next Step ->", ACCENT_BLUE, 15, Vector2(160.0, 46.0))
 	_cal_next_btn.pressed.connect(func() -> void:
 		_click()
-		if _cal_wizard_ref != null:
-			if _cal_wizard_ref.step == CalibrationWizard.Step.STIR_CIRCLES:
-				_cal_wizard_ref.confirm_step(true)
-			elif _cal_wizard_ref.step < CalibrationWizard.Step.TEST_DRIVE:
-				_cal_wizard_ref.apply_to_profile()
-		calibration_action.emit("next", {})
+		var step_idx: int = int(_cal_last_status.get("step", 0))
+		if step_idx == int(CalibrationWizard.Step.STIR_CIRCLES):
+			calibration_action.emit("next", {})
+		else:
+			calibration_action.emit("skip", {})
 	)
 	actions.add_child(_cal_next_btn)
 
@@ -1569,9 +1607,8 @@ func _build_calibration_screen() -> Control:
 	_cal_save_btn.pressed.connect(func() -> void:
 		_click()
 		var prof_dict: Dictionary = {}
-		if _cal_wizard_ref != null:
-			var prof: T12Input.T12Profile = _cal_wizard_ref.apply_to_profile()
-			prof_dict = prof.to_dict()
+		if _cal_wizard_ref != null and _cal_wizard_ref.built_profile != null:
+			prof_dict = _cal_wizard_ref.built_profile.to_dict()
 		elif not _cal_last_status.is_empty():
 			prof_dict = _cal_last_status.duplicate(true)
 		save_calibration.emit(prof_dict)
@@ -1653,6 +1690,10 @@ func _build_lan_lobby_screen() -> Control:
 	_lan_track_option.custom_minimum_size = Vector2(0.0, 38.0)
 	for tm: Dictionary in TRACK_CATALOG:
 		_lan_track_option.add_item(String(tm["name"]))
+	_lan_track_option.item_selected.connect(func(_idx: int) -> void:
+		if _lan_is_hosting:
+			_emit_lan_lobby_config()
+	)
 	host_cfg_row.add_child(_lan_track_option)
 
 	_lan_gov_option = OptionButton.new()
@@ -1660,6 +1701,10 @@ func _build_lan_lobby_screen() -> Control:
 	for i: int in range(SimConstants.GOVERNOR_COUNT):
 		_lan_gov_option.add_item("%d%% %s" % [SimConstants.governor_pct(i), SimConstants.governor_short_name(i)])
 	_lan_gov_option.select(SimConstants.GovernorLevel.CRUISER)
+	_lan_gov_option.item_selected.connect(func(_idx: int) -> void:
+		if _lan_is_hosting:
+			_emit_lan_lobby_config()
+	)
 	host_cfg_row.add_child(_lan_gov_option)
 
 	_lan_host_btn = _make_button("Host Room", ACCENT_GREEN, 18, Vector2(0.0, 52.0))
@@ -1764,9 +1809,10 @@ func _build_lan_lobby_screen() -> Control:
 		var ip_str: String = _lan_ip_edit.text.strip_edges()
 		if ip_str.is_empty():
 			ip_str = "127.0.0.1"
-		var port_val: int = clampi(int(_lan_port_edit.text.strip_edges()), 1024, 65535)
-		if port_val <= 0:
-			port_val = 45872
+		var port_str: String = _lan_port_edit.text.strip_edges()
+		var port_val: int = 45872
+		if port_str.is_valid_int():
+			port_val = clampi(port_str.to_int(), 1024, 65535)
 		lan_join_requested.emit(ip_str, port_val, _get_lan_player_name())
 	)
 	ip_row.add_child(connect_btn)
@@ -1831,12 +1877,12 @@ func _build_pause_screen() -> Control:
 	)
 	vbox.add_child(res_btn)
 
-	var rst_btn := _make_button("Restart", ACCENT_BLUE, 17, Vector2(0.0, 46.0))
-	rst_btn.pressed.connect(func() -> void:
+	_pause_rst_btn = _make_button("Restart", ACCENT_BLUE, 17, Vector2(0.0, 46.0))
+	_pause_rst_btn.pressed.connect(func() -> void:
 		_click()
 		restart_requested.emit()
 	)
-	vbox.add_child(rst_btn)
+	vbox.add_child(_pause_rst_btn)
 
 	_pause_cam_btn = _make_button("Switch Camera", ACCENT_TEAL, 17, Vector2(0.0, 46.0))
 	_pause_cam_btn.pressed.connect(func() -> void:
@@ -1992,6 +2038,9 @@ func _build_results_screen() -> Control:
 	_res_change_track_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_res_change_track_btn.pressed.connect(func() -> void:
 		_click()
+		if _res_is_lan:
+			_res_is_lan = false
+			lan_leave.emit()
 		show_screen("race_setup")
 	)
 	r_btns.add_child(_res_change_track_btn)
@@ -2297,6 +2346,12 @@ func _populate_race_setup(context: Dictionary) -> void:
 		_rs_family_catchup = bool(context["family_catchup"])
 	elif context.has("party_mode"):
 		_rs_family_catchup = bool(_parent_settings["family_catchup_default"])
+	if context.has("connected_hid_count"):
+		_rs_connected_hid_count = maxi(int(context["connected_hid_count"]), 0)
+	else:
+		_rs_connected_hid_count = Input.get_connected_joypads().size()
+	if context.has("touch_active"):
+		_rs_touch_active = bool(context["touch_active"])
 	_refresh_race_setup_buttons()
 
 
@@ -2357,6 +2412,27 @@ func _refresh_race_setup_buttons() -> void:
 	)
 	_style_button(_rs_catchup_btn, ACCENT_GREEN if _rs_family_catchup else ACCENT_SLATE, _rs_family_catchup)
 
+	if _rs_ctrl_note_lbl != null:
+		if _rs_human_count <= 1:
+			_rs_ctrl_note_lbl.visible = false
+		else:
+			var available_inputs: int = _rs_connected_hid_count + 2 + (1 if _rs_touch_active else 0)
+			_rs_ctrl_note_lbl.visible = true
+			if _rs_human_count > available_inputs:
+				var missing: int = _rs_human_count - available_inputs
+				_rs_ctrl_note_lbl.text = "Controller Note: %d USB controller(s) connected (+2 keyboards). Plug in %d more T12 or gamepad(s) so all %d players can drive." % [
+					_rs_connected_hid_count,
+					missing,
+					_rs_human_count,
+				]
+				_rs_ctrl_note_lbl.add_theme_color_override("font_color", ACCENT_GOLD)
+			else:
+				_rs_ctrl_note_lbl.text = "Controls Ready for %dP: %d USB controller(s) + Keyboard P1 (WASD) / P2 (IJKL)." % [
+					_rs_human_count,
+					_rs_connected_hid_count,
+				]
+				_rs_ctrl_note_lbl.add_theme_color_override("font_color", TEXT_MUTED)
+
 
 func _populate_calibration(context: Dictionary) -> void:
 	var devices: Array = context.get("devices", []) as Array
@@ -2413,11 +2489,17 @@ func _populate_pause(context: Dictionary) -> void:
 	_pause_subtitle_lbl.text = sub
 	var cam: String = String(context.get("camera_name", ""))
 	_pause_cam_btn.text = ("Switch Camera (%s)" % cam) if not cam.is_empty() else "Switch Camera"
+	var is_lan_client: bool = bool(context.get("is_lan_client", false))
+	if _pause_rst_btn != null:
+		_pause_rst_btn.disabled = is_lan_client
+		_pause_rst_btn.text = "Restart (Host Controls)" if is_lan_client else "Restart"
+		_style_button(_pause_rst_btn, ACCENT_SLATE if is_lan_client else ACCENT_BLUE)
 
 
 func _populate_results(context: Dictionary) -> void:
 	var mode: String = String(context.get("mode", "race")).to_lower()
 	var is_lesson: bool = (mode == "lesson")
+	_res_is_lan = bool(context.get("is_lan", false))
 	_res_lesson_box.visible = is_lesson
 	_res_race_box.visible = not is_lesson
 
@@ -2458,11 +2540,21 @@ func _populate_results(context: Dictionary) -> void:
 	else:
 		var track_name: String = String(context.get("track_name", _track_display_name(_rs_track_id)))
 		var standings: Array = context.get("standings", []) as Array
+		var is_lan_client: bool = bool(context.get("is_lan_client", false))
 		_res_title_lbl.text = "Race Podium!"
 		var winner_name: String = "Great Race!"
 		if not standings.is_empty():
 			winner_name = "%s Wins on %s!" % [_standing_name(standings[0], 0), track_name]
 		_res_subtitle_lbl.text = winner_name
+
+		if is_lan_client:
+			_res_race_again_btn.text = "Waiting for Host..."
+			_res_race_again_btn.disabled = true
+			_style_button(_res_race_again_btn, ACCENT_SLATE)
+		else:
+			_res_race_again_btn.text = "Race Again"
+			_res_race_again_btn.disabled = false
+			_style_button(_res_race_again_btn, ACCENT_GREEN)
 
 		for child: Node in _res_podium_vbox.get_children():
 			child.queue_free()
@@ -2579,6 +2671,15 @@ func _click() -> void:
 func _get_lan_player_name() -> String:
 	var n: String = _lan_name_edit.text.strip_edges() if _lan_name_edit != null else ""
 	return "Driver" if n.is_empty() else n
+
+
+func _emit_lan_lobby_config() -> void:
+	if _lan_track_option == null or _lan_gov_option == null:
+		return
+	var t_idx: int = clampi(_lan_track_option.selected, 0, TRACK_CATALOG.size() - 1)
+	var tid: String = String(TRACK_CATALOG[t_idx]["id"])
+	var g_idx: int = mini(clampi(_lan_gov_option.selected, 0, 3), int(_parent_settings["speed_cap_ceiling"]))
+	lan_lobby_config_changed.emit(tid, g_idx)
 
 
 func _make_screen_margin() -> MarginContainer:

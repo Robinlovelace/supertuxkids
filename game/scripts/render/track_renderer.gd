@@ -33,6 +33,7 @@ var _checkpoint_beacon_mats: Array[StandardMaterial3D] = []
 var _checkpoint_strip_mats: Array[StandardMaterial3D] = []
 
 var _boost_chevron_groups: Array[Array] = []  # Array of [mat0, mat1, mat2] per boost pad
+var _boost_pad_nodes: Array[Node3D] = []
 
 var _item_pad_root: Node3D = null
 var _item_pad_nodes: Array[Dictionary] = []
@@ -87,6 +88,7 @@ func clear_track() -> void:
 	_checkpoint_beacon_mats.clear()
 	_checkpoint_strip_mats.clear()
 	_boost_chevron_groups.clear()
+	_boost_pad_nodes.clear()
 	_item_pad_root = null
 	_item_pad_nodes.clear()
 	_cones_root = null
@@ -186,17 +188,29 @@ func sync_world(world: RaceWorld, lesson_markers: Array = [], time_s: float = 0.
 			if smat != null:
 				smat.albedo_color = Color(0.92, 0.90, 0.72, 0.56)
 
-	# 3. Animate glowing boost chevron waves
-	var wave_phase: float = fposmod(time_s * 4.5, 3.0)
-	for grp: Array in _boost_chevron_groups:
-		for c_idx: int in range(grp.size()):
-			var cmat: StandardMaterial3D = grp[c_idx] as StandardMaterial3D
-			var dist_wave: float = absf(fposmod(wave_phase - float(c_idx) + 1.5, 3.0) - 1.5)
-			var boost_glow: float = clampf(1.0 - dist_wave * 0.85, 0.0, 1.0)
-			var col: Color = Color(0.12, 0.84, 0.96).lerp(Color(1.0, 0.88, 0.22), boost_glow)
-			cmat.albedo_color = col
-			cmat.emission = col
-			cmat.emission_energy_multiplier = lerpf(1.1, 2.8, boost_glow)
+	# 3. Sync boost pad visibility from PowerupSystem.boost_pads_enabled and animate chevrons
+	var show_boost_pads: bool = true
+	if world.powerups != null:
+		var bp_val: Variant = world.powerups.get("boost_pads_enabled")
+		if bp_val is bool:
+			show_boost_pads = bp_val as bool
+		else:
+			show_boost_pads = world.powerups.enabled
+	for bnode: Node3D in _boost_pad_nodes:
+		if bnode != null:
+			bnode.visible = show_boost_pads
+
+	if show_boost_pads:
+		var wave_phase: float = fposmod(time_s * 4.5, 3.0)
+		for grp: Array in _boost_chevron_groups:
+			for c_idx: int in range(grp.size()):
+				var cmat: StandardMaterial3D = grp[c_idx] as StandardMaterial3D
+				var dist_wave: float = absf(fposmod(wave_phase - float(c_idx) + 1.5, 3.0) - 1.5)
+				var boost_glow: float = clampf(1.0 - dist_wave * 0.85, 0.0, 1.0)
+				var col: Color = Color(0.12, 0.84, 0.96).lerp(Color(1.0, 0.88, 0.22), boost_glow)
+				cmat.albedo_color = col
+				cmat.emission = col
+				cmat.emission_energy_multiplier = lerpf(1.1, 2.8, boost_glow)
 
 	# 4. Sync spinning golden gift stars over ItemPadState pads
 	_sync_item_pads(world, time_s)
@@ -1012,6 +1026,7 @@ func _build_start_gantry(
 
 func _build_boost_pads(parent: Node3D, track: TrackData) -> void:
 	_boost_chevron_groups.clear()
+	_boost_pad_nodes.clear()
 	var boost_pads: Array[TrackData.PadDef] = track.get_boost_pads()
 	if boost_pads.is_empty():
 		return
@@ -1057,6 +1072,7 @@ func _build_boost_pads(parent: Node3D, track: TrackData) -> void:
 			cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			root.add_child(cmi)
 
+		_boost_pad_nodes.append(root)
 		_boost_chevron_groups.append(mats)
 
 

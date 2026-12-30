@@ -118,29 +118,73 @@ var _motor_playback: AudioStreamGeneratorPlayback = null
 var _sfx_player: AudioStreamPlayer = null
 var _sfx_playback: AudioStreamGeneratorPlayback = null
 var _audio_active: bool = false
+var _shutdown: bool = false
 
 
 func _ready() -> void:
-	if is_headless():
+	if _shutdown or is_headless():
 		_audio_active = false
 		return
 	_setup_audio_players()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		shutdown()
+
+
 func _exit_tree() -> void:
+	shutdown()
+
+
+## Cleanly stops and frees both procedural AudioStreamPlayers and drops playback
+## references so AudioServer releases AudioStreamGenerator instances before exit.
+func shutdown() -> void:
+	if _shutdown:
+		return
+	_shutdown = true
+	var had_active_players: bool = (
+		(_motor_player != null and is_instance_valid(_motor_player))
+		or (_sfx_player != null and is_instance_valid(_sfx_player))
+		or _motor_playback != null
+		or _sfx_playback != null
+	)
 	_audio_active = false
+	stop_motor()
+	_voices.clear()
+
+	if _motor_player != null and is_instance_valid(_motor_player):
+		_motor_player.stop()
+	if _sfx_player != null and is_instance_valid(_sfx_player):
+		_sfx_player.stop()
+
 	_motor_playback = null
 	_sfx_playback = null
-	if _motor_player != null:
-		_motor_player.stop()
+
+	if _motor_player != null and is_instance_valid(_motor_player):
 		_motor_player.stream = null
-	if _sfx_player != null:
-		_sfx_player.stop()
+		if _motor_player.get_parent() == self:
+			remove_child(_motor_player)
+		_motor_player.free()
+	_motor_player = null
+
+	if _sfx_player != null and is_instance_valid(_sfx_player):
 		_sfx_player.stream = null
+		if _sfx_player.get_parent() == self:
+			remove_child(_sfx_player)
+		_sfx_player.free()
+	_sfx_player = null
+
+	# Allow Godot's AudioServer mix thread to complete its ~10 ms stop fade-out
+	# so AudioServer::update() reaps both AudioStreamGeneratorPlayback entries
+	# before SceneTree exits (eliminates graphical ObjectDB leaks on exit).
+	if had_active_players and not is_headless():
+		var drain_ms: int = clampi(int(ceil(AudioServer.get_output_latency() * 1000.0)) + 40, 50, 120)
+		OS.delay_msec(drain_ms)
 
 
 func _process(_delta: float) -> void:
-	if not _audio_active:
+	if _shutdown or not _audio_active:
 		return
 	_pump_motor_audio()
 	_pump_sfx_audio()
@@ -434,6 +478,16 @@ static func _env_ad(t: float, dur: float, attack: float = 0.008) -> float:
 	return a * d * d
 
 
+static func _env_note(t: float, dur: float, attack: float = 0.005, release: float = 0.012) -> float:
+	if t <= 0.0 or t >= dur:
+		return 0.0
+	var a: float = clampf(t / maxf(attack, 0.001), 0.0, 1.0)
+	var rel: float = clampf((dur - t) / maxf(release, 0.001), 0.0, 1.0)
+	var decay: float = clampf(1.0 - (t / maxf(dur, 0.001)), 0.0, 1.0)
+	var body: float = 0.30 + 0.70 * decay * decay
+	return a * rel * body
+
+
 static func _sample_voice(v: SfxVoice, dt: float) -> float:
 	var t: float = v.time_sec
 	var dur: float = v.duration_sec
@@ -459,21 +513,26 @@ static func _sample_voice(v: SfxVoice, dt: float) -> float:
 		"star_collect":
 			# Cheerful 3-note bright major arpeggio: C6 (1046.5) -> E6 (1318.5) -> G6 (1568.0)
 			var notes: Array[float] = [1046.5, 1318.5, 1568.0]
-			var idx: int = clampi(int(t / 0.09), 0, 2)
-			var local_t: float = t - float(idx) * 0.09
+			var step_s: float = 0.09
+			var idx: int = clampi(int(t / step_s), 0, 2)
+			var local_t: float = t - float(idx) * step_s
+			var note_dur: float = (dur - 2.0 * step_s) if idx == 2 else step_s
 			var f: float = notes[idx]
 			v.phase1 = fposmod(v.phase1 + f * dt, 1.0)
 			v.phase2 = fposmod(v.phase2 + (f * 2.0) * dt, 1.0)
-			var env: float = _env_ad(local_t, 0.18, 0.004)
+			var env: float = _env_note(local_t, note_dur, 0.005, 0.012)
 			return (0.78 * sin(v.phase1 * TAU) + 0.22 * sin(v.phase2 * TAU)) * env * 0.62
 
 		"checkpoint_ding":
 			# Friendly two-tone bell ding: G5 (784) -> C6 (1046.5)
-			var f: float = 784.0 if t < 0.11 else 1046.5
-			var lt: float = t if t < 0.11 else (t - 0.11)
+			var split_s: float = 0.11
+			var first_note: bool = t < split_s
+			var f: float = 784.0 if first_note else 1046.5
+			var lt: float = t if first_note else (t - split_s)
+			var note_dur: float = split_s if first_note else (dur - split_s)
 			v.phase1 = fposmod(v.phase1 + f * dt, 1.0)
 			v.phase2 = fposmod(v.phase2 + (f * 2.0) * dt, 1.0)
-			var env: float = _env_ad(lt, 0.19, 0.004)
+			var env: float = _env_note(lt, note_dur, 0.005, 0.012)
 			return (0.75 * sin(v.phase1 * TAU) + 0.25 * _triangle(v.phase2)) * env * 0.60
 
 		"lap_fanfare":
@@ -482,11 +541,11 @@ static func _sample_voice(v: SfxVoice, dt: float) -> float:
 			var step_s: float = 0.13
 			var idx: int = clampi(int(t / step_s), 0, 3)
 			var lt: float = t - float(idx) * step_s
-			var note_dur: float = 0.29 if idx == 3 else 0.15
+			var note_dur: float = (dur - 3.0 * step_s) if idx == 3 else step_s
 			var f: float = notes[idx]
 			v.phase1 = fposmod(v.phase1 + f * dt, 1.0)
 			v.phase2 = fposmod(v.phase2 + (f * 1.5) * dt, 1.0)
-			var env: float = _env_ad(lt, note_dur, 0.006)
+			var env: float = _env_note(lt, note_dur, 0.006, 0.014)
 			return (0.70 * sin(v.phase1 * TAU) + 0.20 * _triangle(v.phase1) + 0.10 * sin(v.phase2 * TAU)) * env * 0.68
 
 		"countdown_beep":
@@ -520,13 +579,19 @@ static func _sample_voice(v: SfxVoice, dt: float) -> float:
 			return sin(v.phase1 * TAU) * env * 0.72
 
 		"confetti_pop":
-			# Soft party popper burst + cheerful sparkle ping
+			# Soft party popper burst + cheerful two-note sparkle ping
 			var raw_n: float = v.next_noise()
 			v.filter_y = lerpf(v.filter_y, raw_n, 0.25)
 			var pop_env: float = _env_ad(t, 0.08, 0.002)
-			var f: float = 920.0 if t < 0.16 else 1240.0
+			var ping_env: float = 0.0
+			var f: float = 920.0
+			if t >= 0.04 and t < 0.16:
+				f = 920.0
+				ping_env = _env_note(t - 0.04, 0.12, 0.004, 0.010)
+			elif t >= 0.16:
+				f = 1240.0
+				ping_env = _env_note(t - 0.16, dur - 0.16, 0.004, 0.012)
 			v.phase1 = fposmod(v.phase1 + f * dt, 1.0)
-			var ping_env: float = _env_ad(maxf(t - 0.04, 0.0), 0.26, 0.004)
 			return (v.filter_y * pop_env * 0.55 + sin(v.phase1 * TAU) * ping_env * 0.45) * 0.72
 
 		"magnet_hum":
@@ -543,11 +608,11 @@ static func _sample_voice(v: SfxVoice, dt: float) -> float:
 			var step_s: float = 0.13
 			var idx: int = clampi(int(t / step_s), 0, 4)
 			var lt: float = t - float(idx) * step_s
-			var note_dur: float = 0.33 if idx == 4 else 0.14
+			var note_dur: float = (dur - 4.0 * step_s) if idx == 4 else step_s
 			var f: float = notes[idx]
 			v.phase1 = fposmod(v.phase1 + f * dt, 1.0)
 			v.phase2 = fposmod(v.phase2 + (f * 2.0) * dt, 1.0)
-			var env: float = _env_ad(lt, note_dur, 0.005)
+			var env: float = _env_note(lt, note_dur, 0.005, 0.014)
 			return (0.72 * sin(v.phase1 * TAU) + 0.18 * _triangle(v.phase1) + 0.10 * sin(v.phase2 * TAU)) * env * 0.68
 
 		"ui_click":

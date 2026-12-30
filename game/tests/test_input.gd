@@ -29,6 +29,10 @@ func _init() -> void:
 	_test_calibration_wizard_ratcheted_t12()
 	_test_calibration_wizard_inverted_gamepad()
 	_test_sound_synth_motor_and_sfx()
+	_test_r1_keyboard_fallback_buttons_with_hid()
+	_test_r1_hotplug_and_aux_ch5_priming()
+	_test_r1_calibration_wizard_hardening()
+	_test_r1_sound_synth_shutdown_and_arpeggio_smoothness()
 
 	print("=== Summary: %d passed, %d failed ===" % [passed, failed])
 	quit(0 if failed == 0 else 1)
@@ -474,6 +478,8 @@ func _test_calibration_wizard_ratcheted_t12() -> void:
 		var t_val: float = clampf(0.005 + cos(ang) * 0.965, -0.96, 0.97)
 		var axes := PackedFloat32Array([s_val, 0.0, t_val, 0.0, -1.0, -1.0, 0.0, 0.0])
 		wiz.update(axes, dt)
+	# Return sticks to resting position before clicking Next
+	wiz.update(PackedFloat32Array([0.05, 0.0, -0.94, -0.02, -1.0, -1.0, 0.0, 0.0]), dt)
 
 	_expect(
 		wiz.can_advance()
@@ -565,6 +571,8 @@ func _test_calibration_wizard_inverted_gamepad() -> void:
 	for i: int in range(36):
 		var a: float = (float(i) / 35.0) * TAU
 		wiz.update(PackedFloat32Array([0.0, sin(a), cos(a), 0.0, 0.0, 0.0]), dt)
+	# Release spring sticks to centre before clicking Next
+	wiz.update(PackedFloat32Array([0.01, 0.02, -0.02, 0.0, 0.0, 0.0]), dt)
 	wiz.confirm_step()
 
 	# Step 2: Push Left Stick Y (axis 1) UP -> raw = -0.98 (inverted Y!)
@@ -609,6 +617,7 @@ func _test_calibration_wizard_inverted_gamepad() -> void:
 	for i: int in range(36):
 		var a: float = (float(i) / 35.0) * TAU
 		wiz_ir.update(PackedFloat32Array([sin(a) * 0.95, 0.0, cos(a) * 0.95, 0.0, -1.0, 0.0, 0.0, 0.0]), dt)
+	wiz_ir.update(PackedFloat32Array([0.0, 0.0, 0.94, 0.0, -1.0, 0.0, 0.0, 0.0]), dt)
 	wiz_ir.confirm_step()
 	for _i: int in range(25):
 		wiz_ir.update(PackedFloat32Array([0.0, 0.0, -0.95, 0.0, -1.0, 0.0, 0.0, 0.0]), dt)
@@ -720,6 +729,375 @@ func _test_sound_synth_motor_and_sfx() -> void:
 	)
 
 	synth.queue_free()
+
+
+func _test_r1_keyboard_fallback_buttons_with_hid() -> void:
+	print("\n[11] R1-QA-05 / R1-CC-08: Keyboard Space/C/R fallback while T12/gamepad owns Slot 0")
+
+	var inp = T12InputScript.new()
+	inp.register_virtual_joypad(0, "RadioMaster T12 EdgeTX", "guid-r1-kb-fb", 8)
+	inp.auto_assign_slots(1)
+
+	# Press W + SPACE + C + R while T12 owns Slot 0
+	inp.set_virtual_key(KEY_W, true)
+	inp.set_virtual_key(KEY_SPACE, true)
+	inp.set_virtual_key(KEY_C, true)
+	inp.set_virtual_key(KEY_R, true)
+	var f1 = inp.poll_slot(0)
+	_expect(
+		absf(f1.throttle - 1.0) < 0.001
+		and f1.powerup_pressed
+		and f1.powerup_held
+		and f1.camera_pressed
+		and f1.reset_pressed,
+		"Keyboard W + SPACE + C + R work on Slot 0 while T12 owns Slot 0",
+		"thr=%.2f pwr=%s cam=%s rst=%s" % [f1.throttle, str(f1.powerup_pressed), str(f1.camera_pressed), str(f1.reset_pressed)]
+	)
+
+	# Next tick still held: rising edges must clear while powerup_held remains true
+	var f2 = inp.poll_slot(0)
+	_expect(
+		not f2.powerup_pressed
+		and f2.powerup_held
+		and not f2.camera_pressed
+		and not f2.reset_pressed,
+		"Holding keyboard SPACE/C/R does not re-trigger rising edges"
+	)
+
+	# Independence from HID button edge states:
+	# While KEY_SPACE/C/R are STILL held, press T12 HID buttons (btn 0 pwr, btn 1 cam, btn 2 rst)
+	inp.set_virtual_button(0, 0, true)
+	inp.set_virtual_button(0, 1, true)
+	inp.set_virtual_button(0, 2, true)
+	var f3 = inp.poll_slot(0)
+	_expect(
+		f3.powerup_pressed and f3.powerup_held and f3.camera_pressed and f3.reset_pressed,
+		"HID buttons still fire rising edges while keyboard SPACE/C/R are held"
+	)
+
+	# Reverse direction: keep HID buttons held, release and re-press keyboard SPACE/C/R
+	inp.set_virtual_key(KEY_SPACE, false)
+	inp.set_virtual_key(KEY_C, false)
+	inp.set_virtual_key(KEY_R, false)
+	var f4 = inp.poll_slot(0)
+	inp.set_virtual_key(KEY_SPACE, true)
+	inp.set_virtual_key(KEY_C, true)
+	inp.set_virtual_key(KEY_R, true)
+	var f5 = inp.poll_slot(0)
+	_expect(
+		not f4.powerup_pressed
+		and f4.powerup_held
+		and f5.powerup_pressed
+		and f5.camera_pressed
+		and f5.reset_pressed,
+		"Keyboard fallback SPACE/C/R fire rising edges independently while HID buttons are held"
+	)
+
+
+func _test_r1_hotplug_and_aux_ch5_priming() -> void:
+	print("\n[12] R1-QA-06 / R1-CC-17: T12 hotplug bind & Aux Ch5 governor priming")
+
+	# Case A: Slot 0 starts on KEYBOARD_P1 (e.g. Lesson 1 at 25% Turtle).
+	# Plug in T12 with Ch5 unconfigured at 0.0 (which decodes to 1 = 45% Cruiser).
+	var inp = T12InputScript.new()
+	_expect(inp.get_slot(0).preset == T12InputScript.Preset.KEYBOARD_P1, "Default Slot 0 starts on KEYBOARD_P1")
+
+	inp.register_virtual_joypad(0, "RadioMaster T12 EdgeTX", "guid-r1-hotplug", 8)
+	inp.set_virtual_axis(0, 4, 0.0) # Ch5 resting at centre (would decode to Cruiser if unprimed)
+	var bound_ok: bool = inp.try_hotplug_bind_primary(0)
+	inp.set_virtual_axis(0, 2, 0.85) # Push T12 throttle
+	var f_after_bind = inp.poll_slot(0)
+	_expect(
+		bound_ok
+		and inp.get_slot(0).preset == T12InputScript.Preset.T12_TWIN_STICK
+		and inp.get_slot(0).device_id == 0
+		and f_after_bind.governor_direct == -1
+		and f_after_bind.throttle > 0.5,
+		"try_hotplug_bind_primary() binds over KEYBOARD_P1, reads throttle, and primes Ch5 (no governor hijack)",
+		"ok=%s gov=%d thr=%.2f" % [str(bound_ok), f_after_bind.governor_direct, f_after_bind.throttle]
+	)
+
+	# Keyboard fallback remains active right after hotplug bind
+	inp.set_virtual_axis(0, 2, 0.0)
+	inp.set_virtual_key(KEY_SPACE, true)
+	var f_kb = inp.poll_slot(0)
+	inp.clear_virtual_keys()
+	_expect(f_kb.powerup_pressed, "Keyboard fallback remains preserved after try_hotplug_bind_primary()")
+
+	# Second controller plugging in must NOT steal Slot 0 from active T12
+	inp.register_virtual_joypad(1, "Xbox Wireless Controller", "guid-r1-xbox2", 6)
+	var steal_attempt: bool = inp.try_hotplug_bind_primary(1)
+	_expect(
+		not steal_attempt and inp.get_slot(0).device_id == 0,
+		"try_hotplug_bind_primary() does not steal Slot 0 from an already bound HID controller"
+	)
+
+	# Case B: Unplug & replug T12 mid-lesson with Ch5 at +1.0 (70% Club) -> must NOT override Turtle!
+	inp.unregister_virtual_joypad(0)
+	var _disc = inp.poll_slot(0)
+	# Register with Ch5 already high before poll (simulate real hardware reporting current switch state)
+	var vj = inp.register_virtual_joypad(3, "RadioMaster T12 EdgeTX", "guid-r1-hotplug", 8)
+	# On reconnect _register_detected_device already primed Ch5 at 0.0 (mapped 1).
+	var f_reconn_unmoved = inp.poll_slot(0)
+	_expect(
+		f_reconn_unmoved.connected and f_reconn_unmoved.device_id == 3 and f_reconn_unmoved.governor_direct == -1,
+		"Replugging T12 mid-lesson primes last_aux_gov so unmoved Ch5 never overrides 25% Turtle",
+		"gov=%d" % f_reconn_unmoved.governor_direct
+	)
+
+	# Case C: Moving Ch5 physically after reconnect DOES emit the new governor level
+	inp.set_virtual_axis(3, 4, 1.0)
+	var f_ch5_moved = inp.poll_slot(0)
+	_expect(
+		f_ch5_moved.governor_direct == 2,
+		"Physically moving Ch5 after reconnect emits governor_direct=2 cleanly",
+		"gov=%d" % f_ch5_moved.governor_direct
+	)
+
+	# Case D: set_slot_profile() after calibration primes last_aux_gov from current Ch5 (+1.0 -> 2)
+	var cal_prof = T12InputScript.T12Profile.make_preset(
+		T12InputScript.Preset.T12_TWIN_STICK,
+		"RadioMaster T12 EdgeTX",
+		"guid-r1-hotplug"
+	)
+	inp.set_slot_profile(0, cal_prof)
+	var f_post_cal = inp.poll_slot(0)
+	_expect(
+		f_post_cal.governor_direct == -1 and vj != null,
+		"set_slot_profile() primes last_aux_gov so calibration save never hijacks Lesson 1 governor",
+		"gov=%d" % f_post_cal.governor_direct
+	)
+
+	# Case E: try_hotplug_bind_primary() also binds cleanly over TOUCH_TWIN_STICK
+	var touch_inp = T12InputScript.new()
+	touch_inp.assign_slot(0, T12InputScript.Preset.TOUCH_TWIN_STICK, -1)
+	touch_inp.register_virtual_joypad(0, "Jumper T12 HID", "guid-r1-touch-swap", 8)
+	var bound_from_touch: bool = touch_inp.try_hotplug_bind_primary(0)
+	var f_touch_swap = touch_inp.poll_slot(0)
+	_expect(
+		bound_from_touch
+		and touch_inp.get_slot(0).preset == T12InputScript.Preset.T12_TWIN_STICK
+		and f_touch_swap.governor_direct == -1,
+		"try_hotplug_bind_primary() binds cleanly over TOUCH_TWIN_STICK with Ch5 primed"
+	)
+
+
+func _test_r1_calibration_wizard_hardening() -> void:
+	print("\n[13] R1-QA-07 / R1-CC-09: CalibrationWizard step baselines, Skip, and collision clearing")
+	var dt: float = 1.0 / 60.0
+
+	# Subtest A: Flipping Aux Ch5 & leaving ratcheted throttle displaced during Step 2 cannot hijack Step 3/3b
+	var wiz = CalibrationWizardScript.new()
+	wiz.start("RadioMaster T12 EdgeTX", "guid-r1-cal-base", 8)
+	# Step 0 HANDS_OFF: Ch3 ratcheted at -0.94, Ch5 at -1.0
+	for _i: int in range(32):
+		wiz.update(PackedFloat32Array([0.0, 0.0, -0.94, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	# Step 1 STIR_CIRCLES: stir Ch1 & Ch3, flip Aux Ch5 to +1.0, and leave ratcheted Ch3 parked mid-travel (0.0)
+	for i: int in range(36):
+		var a: float = (float(i) / 35.0) * TAU
+		wiz.update(PackedFloat32Array([sin(a) * 0.95, 0.0, cos(a) * 0.96, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	# Leave Ch5 at +1.0 (delta +2.0 from Step 0!) and Ch3 displaced at 0.0 (delta +0.94 from Step 0!)
+	wiz.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	wiz.confirm_step()
+	# Sit stationary for 0.6 s -> must NOT hijack ASSIGN_THROTTLE!
+	for _i: int in range(36):
+		wiz.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	var no_hijack_thr: bool = (wiz.step == CalibrationWizardScript.Step.ASSIGN_THROTTLE and wiz.detected_throttle_axis == -1)
+
+	# Now push Ch3 UP from 0.0 to +0.95 -> detects Ch3 and STILL classifies ratcheted from Step 0 rest_values
+	for _i: int in range(25):
+		wiz.update(PackedFloat32Array([0.0, 0.0, 0.95, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	var thr_ok: bool = (
+		wiz.step == CalibrationWizardScript.Step.ASSIGN_STEER
+		and wiz.detected_throttle_axis == 2
+		and not wiz.detected_throttle_inverted
+		and wiz.detected_ratcheted_throttle
+	)
+
+	# Sit stationary in ASSIGN_STEER with Ch5 STILL at +1.0 for 0.6 s -> must NOT hijack ASSIGN_STEER!
+	for _i: int in range(36):
+		wiz.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	var no_hijack_str: bool = (wiz.step == CalibrationWizardScript.Step.ASSIGN_STEER and wiz.detected_steer_axis == -1)
+
+	# Push Ch1 RIGHT (+0.92) -> completes cleanly
+	for _i: int in range(25):
+		wiz.update(PackedFloat32Array([0.92, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	_expect(
+		no_hijack_thr and thr_ok and no_hijack_str and wiz.is_complete() and wiz.detected_steer_axis == 0,
+		"Fresh per-step baselines prevent flipped Aux Ch5 and displaced ratcheted throttle from hijacking Step 3/3b",
+		"no_ht=%s thr_ok=%s no_hs=%s done=%s s_ax=%d" % [
+			str(no_hijack_thr), str(thr_ok), str(no_hijack_str), str(wiz.is_complete()), wiz.detected_steer_axis
+		]
+	)
+
+	# Subtest B: Skipping calibration advances cleanly to Step.TEST_DRIVE with valid built_profile
+	var wiz_skip1 = CalibrationWizardScript.new()
+	wiz_skip1.start("RadioMaster T12 EdgeTX", "guid-r1-skip1", 8)
+	var ready_flag: Array[bool] = [false]
+	wiz_skip1.calibration_ready.connect(func(_p) -> void: ready_flag[0] = true)
+	var skip_prof = wiz_skip1.skip_to_defaults()
+	_expect(
+		wiz_skip1.step == CalibrationWizardScript.Step.TEST_DRIVE
+		and wiz_skip1.is_complete()
+		and wiz_skip1.built_profile != null
+		and skip_prof == wiz_skip1.built_profile
+		and ready_flag[0],
+		"skip_to_defaults() advances cleanly from HANDS_OFF to Step.TEST_DRIVE with valid built_profile",
+		"step=%d complete=%s fired=%s" % [int(wiz_skip1.step), str(wiz_skip1.is_complete()), str(ready_flag[0])]
+	)
+
+	var wiz_skip2 = CalibrationWizardScript.new()
+	wiz_skip2.start("Xbox Wireless Controller", "guid-r1-skip2", 6)
+	var force_ok: bool = wiz_skip2.confirm_step(true)
+	_expect(
+		force_ok
+		and wiz_skip2.step == CalibrationWizardScript.Step.TEST_DRIVE
+		and wiz_skip2.is_complete()
+		and wiz_skip2.built_profile != null,
+		"confirm_step(true) on Skip from HANDS_OFF advances cleanly to Step.TEST_DRIVE"
+	)
+
+	var wiz_skip3 = CalibrationWizardScript.new()
+	wiz_skip3.start("RadioMaster T12 EdgeTX", "guid-r1-skip3", 8)
+	wiz_skip3.step = CalibrationWizardScript.Step.ASSIGN_STEER
+	wiz_skip3.detected_throttle_axis = 0  # collides with default steer axis 0
+	var skip_prof3 = wiz_skip3.skip_to_test_drive()
+	_expect(
+		wiz_skip3.step == CalibrationWizardScript.Step.TEST_DRIVE
+		and wiz_skip3.is_complete()
+		and skip_prof3.throttle_axis.axis_index == 0
+		and skip_prof3.steer_axis.axis_index != 0,
+		"Partial skip from ASSIGN_STEER advances to TEST_DRIVE without throttle/steer axis collision"
+	)
+
+	# Subtest C: apply_to_profile() clears ALL colliding secondary axes (aux_gov, aux_pwr, rev, aux_rst, aux_cam)
+	var wiz_col = CalibrationWizardScript.new()
+	wiz_col.start("RadioMaster T12 EdgeTX", "guid-r1-col", 8)
+	wiz_col.detected_throttle_axis = 5  # collides with aux_powerup_axis (5)
+	wiz_col.detected_steer_axis = 6     # collides with reverse_axis_index (6)
+	var p_col1 = wiz_col.apply_to_profile()
+	_expect(
+		p_col1.aux_powerup_axis == -1
+		and p_col1.reverse_axis_index == -1
+		and p_col1.aux_governor_axis == 4
+		and p_col1.aux_reset_axis == 7,
+		"apply_to_profile() clears colliding aux_powerup_axis(5) and reverse_axis_index(6) while preserving non-colliding aux axes",
+		"pwr=%d rev=%d gov=%d rst=%d" % [p_col1.aux_powerup_axis, p_col1.reverse_axis_index, p_col1.aux_governor_axis, p_col1.aux_reset_axis]
+	)
+
+	var custom_target = T12InputScript.T12Profile.make_preset(
+		T12InputScript.Preset.T12_TWIN_STICK,
+		"RadioMaster T12 EdgeTX",
+		"guid-r1-col2"
+	)
+	custom_target.aux_camera_axis = 4
+	wiz_col.detected_throttle_axis = 7  # collides with aux_reset_axis (7)
+	wiz_col.detected_steer_axis = 4     # collides with aux_governor_axis (4) AND aux_camera_axis (4)
+	var p_col2 = wiz_col.apply_to_profile(custom_target)
+	_expect(
+		p_col2.aux_reset_axis == -1
+		and p_col2.aux_governor_axis == -1
+		and p_col2.aux_camera_axis == -1,
+		"apply_to_profile() clears colliding aux_reset_axis(7), aux_governor_axis(4), and aux_camera_axis(4)"
+	)
+
+	# Subtest D: Generic HID RC transmitter ("STM32 Joystick") gets alt_steer=-1 & use_gamepad_triggers=false
+	var wiz_stm = CalibrationWizardScript.new()
+	wiz_stm.start("STM32 Joystick", "guid-stm32-hid", 8)
+	for _i: int in range(32):
+		wiz_stm.update(PackedFloat32Array([-0.95, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]), dt)
+	for i: int in range(36):
+		var a: float = (float(i) / 35.0) * TAU
+		wiz_stm.update(PackedFloat32Array([cos(a) * 0.95, sin(a) * 0.95, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]), dt)
+	wiz_stm.update(PackedFloat32Array([-0.95, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]), dt)
+	wiz_stm.confirm_step()
+	# Assign axis 0 as throttle, axis 1 as steer
+	for _i: int in range(25):
+		wiz_stm.update(PackedFloat32Array([0.95, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]), dt)
+	for _i: int in range(25):
+		wiz_stm.update(PackedFloat32Array([-0.95, 0.95, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]), dt)
+	var stm_prof = wiz_stm.apply_to_profile()
+
+	# Poll STM32 Joystick with throttle at idle (-0.95) and resting Aux switches on axes 4/5 (+1.0, 0.0)
+	var stm_inp = T12InputScript.new()
+	stm_inp.allow_p1_keyboard_fallback = false
+	stm_inp.register_virtual_joypad(0, "STM32 Joystick", "guid-stm32-hid", 8)
+	stm_inp.assign_slot(0, stm_prof.preset, 0, stm_prof, true)
+	stm_inp.set_virtual_axes(0, PackedFloat32Array([-0.95, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]))
+	var stm_idle = stm_inp.poll_slot(0)
+	# Push throttle (axis 0) full up -> must throttle +1.0 and steer 0.0 (no alt_steer collision!)
+	stm_inp.set_virtual_axes(0, PackedFloat32Array([0.95, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]))
+	var stm_fwd = stm_inp.poll_slot(0)
+	_expect(
+		stm_prof.alt_steer_axis_index == -1
+		and not stm_prof.use_gamepad_triggers
+		and stm_idle.throttle == 0.0
+		and stm_idle.steer == 0.0
+		and absf(stm_fwd.throttle - 1.0) < 0.001
+		and stm_fwd.steer == 0.0,
+		"Generic 'STM32 Joystick' clears alt_steer & gamepad triggers (zero phantom trigger throttle or duplicate steer)",
+		"alt=%d trig=%s idle=(%.2f,%.2f) fwd=(%.2f,%.2f)" % [
+			stm_prof.alt_steer_axis_index, str(stm_prof.use_gamepad_triggers),
+			stm_idle.throttle, stm_idle.steer, stm_fwd.throttle, stm_fwd.steer
+		]
+	)
+
+
+func _test_r1_sound_synth_shutdown_and_arpeggio_smoothness() -> void:
+	print("\n[14] R1-QA-12 / R1-CC-18: SoundSynth shutdown() lifecycle & click-free arpeggios")
+
+	var synth = SoundSynthScript.new()
+	root.add_child(synth)
+	synth.play_sfx("star_collect")
+	synth.update_motor(10.0, 15.5, 0.8, false)
+	synth.shutdown()
+	# Idempotent second shutdown and safe _process() after shutdown
+	synth.shutdown()
+	synth._process(1.0 / 60.0)
+	_expect(
+		synth._shutdown
+		and not synth._audio_active
+		and synth.get_active_voice_count() == 0
+		and synth._motor_player == null
+		and synth._sfx_player == null
+		and synth._motor_playback == null
+		and synth._sfx_playback == null,
+		"SoundSynth.shutdown() cleans players/playbacks, stops voices, and is safely idempotent"
+	)
+
+	# Verify click-free smooth note boundaries on all multi-note arpeggios
+	var boundary_specs: Dictionary = {
+		"star_collect": [0.09, 0.18],
+		"checkpoint_ding": [0.11],
+		"lap_fanfare": [0.13, 0.26, 0.39],
+		"lesson_complete": [0.13, 0.26, 0.39, 0.52],
+		"confetti_pop": [0.16],
+	}
+	var max_boundary_jump: float = 0.0
+	var worst_spec: String = ""
+	var all_audible: bool = true
+	for kind: String in boundary_specs.keys():
+		var buf: PackedVector2Array = synth.render_sfx_buffer(kind)
+		var peak: float = _buffer_peak_and_validate(buf)
+		if peak < 0.05 or peak > 1.0:
+			all_audible = false
+		var times: Array = boundary_specs[kind] as Array
+		for bt: float in times:
+			var center_idx: int = int(round(bt * SoundSynthScript.MIX_RATE))
+			for k: int in range(maxi(center_idx - 2, 1), mini(center_idx + 3, buf.size())):
+				var jump: float = absf(buf[k].x - buf[k - 1].x)
+				if jump > max_boundary_jump:
+					max_boundary_jump = jump
+					worst_spec = "%s@%.2fs(%.4f)" % [kind, bt, jump]
+
+	_expect(
+		all_audible and max_boundary_jump < 0.03,
+		"Arpeggio SFX note boundaries fade smoothly without clicks (max step jump < 0.03)",
+		"max_jump=%.5f worst=%s audible=%s" % [max_boundary_jump, worst_spec, str(all_audible)]
+	)
+
+	root.remove_child(synth)
+	synth.free()
 
 
 ## Returns peak amplitude in [0, 1], or -1.0 if any sample is NaN/Inf or out of [-1, 1].

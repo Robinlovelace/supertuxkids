@@ -912,12 +912,14 @@ func _build_checkpoints_at_progress(progress_list: Array[float], lap_line_idx: i
 
 func _build_start_grid(back_offset_row0: float, row_spacing: float, lateral_offset: float) -> void:
 	_start_grid.clear()
-	# 4 slots in 2 rows of 2 behind Start/Finish line (s = 0)
+	# 4 slots in 2 staggered rows behind Start/Finish (s = 0).
+	# Small longitudinal pole stagger keeps Slot 0 cleanly in 1st even on curved grids (Figure-8).
+	var pole_stagger: float = 0.40
 	var rows: Array[float] = [
 		back_offset_row0,
-		back_offset_row0,
+		back_offset_row0 + pole_stagger,
 		back_offset_row0 + row_spacing,
-		back_offset_row0 + row_spacing,
+		back_offset_row0 + row_spacing + pole_stagger,
 	]
 	var lats: Array[float] = [-lateral_offset, lateral_offset, -lateral_offset, lateral_offset]
 	for slot: int in range(4):

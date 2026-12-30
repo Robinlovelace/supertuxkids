@@ -319,9 +319,10 @@ static func resolve_soft_borders(kart: KartState, track: TrackData, dt: float) -
 	var wall_t: Vector2 = proj.wall_tangent
 	var chosen_tangent: Vector2 = wall_t if fwd.dot(wall_t) >= -0.15 else -wall_t
 
-	# Anti-pinning yaw alignment nudge whenever nose pushes into the foam wall
+	# Anti-pinning yaw alignment nudge ONLY under active forward throttle and outside garage bay
 	var nose_into_wall: float = -fwd.dot(normal)
-	if nose_into_wall > 0.04:
+	var active_fwd_throttle: bool = kart.last_throttle > 0.12
+	if active_fwd_throttle and not proj.in_garage_bay and nose_into_wall > 0.04:
 		var target_yaw: float = atan2(chosen_tangent.y, chosen_tangent.x)
 		var yaw_diff: float = wrapf(target_yaw - kart.yaw, -PI, PI)
 		var impact_nudge: float = (0.42 if (v_n < -1.0 and nose_into_wall > 0.55) else 0.0) + 7.5 * dt
@@ -338,7 +339,8 @@ static func resolve_soft_borders(kart: KartState, track: TrackData, dt: float) -
 		kart.lateral_vel = Vector2.ZERO
 
 		# Guarantee perpendicular head-on throttle smoothly glances free instead of pinning
-		if nose_into_wall > SimConstants.WALL_ALIGN_THRESHOLD and absf(kart.speed) < 1.6:
+		# Disabled while coasting/braking or gently parking inside the garage bay
+		if active_fwd_throttle and not proj.in_garage_bay and nose_into_wall > SimConstants.WALL_ALIGN_THRESHOLD and absf(kart.speed) < 1.6:
 			kart.speed = 1.6 * (1.0 if kart.speed >= -0.05 else -1.0)
 			kart.bounce_vel += chosen_tangent * 1.15 + normal * 0.45
 
@@ -346,6 +348,23 @@ static func resolve_soft_borders(kart: KartState, track: TrackData, dt: float) -
 		"fresh": fresh_hit and impact_speed > 0.45,
 		"impact_speed": impact_speed,
 	}
+
+
+## Position-only soft-border clamp applied after kart-vs-kart bumps so two karts
+## can never push one another into a foam barrier or trigger wall-hit oscillation.
+static func clamp_to_soft_borders(kart: KartState, track: TrackData) -> bool:
+	if track == null:
+		return false
+	var proj: TrackData.ProjectionResult = track.project_point(kart.pos)
+	var penetration: float = proj.corridor_sdf + SimConstants.KART_RADIUS
+	if penetration <= 0.0:
+		return false
+	var normal: Vector2 = proj.inward_normal
+	kart.pos += normal * penetration
+	var bv_n: float = kart.bounce_vel.dot(normal)
+	if bv_n < 0.0:
+		kart.bounce_vel -= normal * bv_n
+	return true
 
 
 ## Gentle elastic bump separation between two karts (never overlaps or snags).

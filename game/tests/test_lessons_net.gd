@@ -29,6 +29,7 @@ func _init() -> void:
 	_test_progress_save_load_and_unlocks()
 	_test_lan_codecs_and_12byte_input_frame()
 	_test_lan_localhost_loopback_end_to_end()
+	_test_round1_lessons_and_lan_regressions()
 
 	var elapsed_ms: float = float(Time.get_ticks_usec() - start_usec) / 1000.0
 	print("\n=== Summary: %d passed, %d failed (%.1f ms) ===" % [passed, failed, elapsed_ms])
@@ -872,7 +873,30 @@ func _test_lan_localhost_loopback_end_to_end() -> void:
 		"peers=%d" % host.get_peer_count()
 	)
 
-	# 5b. Wrong room code rejection & direct manual IP join fallback (empty code)
+	# 5b. Mid-race JOIN_REJECT, wrong room code rejection & direct manual IP join fallback
+	var late_client := LanMultiplayer.new()
+	var late_reasons: Array[String] = []
+	late_client.disconnected.connect(func(r: String) -> void:
+		late_reasons.append(r)
+	)
+	late_client.join_room("127.0.0.1", TEST_GAME_PORT, "LateKid", "4829")
+	for _i: int in range(15):
+		host.poll(SimConstants.FIXED_DT)
+		late_client.poll(SimConstants.FIXED_DT)
+		if not late_reasons.is_empty():
+			break
+		OS.delay_msec(1)
+	_expect(
+		not late_reasons.is_empty() and late_reasons[0].to_lower().contains("progress")
+		and late_client.net_state == LanMultiplayer.NetState.DISCONNECTED,
+		"Host rejects mid-race JOIN_REQ cleanly with 'Race in progress' (R1-CC-11)",
+		"reasons=%s" % str(late_reasons)
+	)
+	late_client.leave(false)
+
+	# Return host to LOBBY before testing wrong code, manual IP join, and timeout
+	host.host_return_to_lobby()
+
 	var bad_client := LanMultiplayer.new()
 	var reject_reasons: Array[String] = []
 	bad_client.disconnected.connect(func(r: String) -> void:
@@ -965,4 +989,307 @@ func _test_lan_localhost_loopback_end_to_end() -> void:
 	)
 
 	client2.leave(false)
+	host.leave(false)
+
+
+# ==============================================================================
+# [10] Round 1 Regressions: Lessons (Boost, L5 Slalom, L6 Leak) & LAN Security/Lifecycle/SFX
+# ==============================================================================
+
+func _test_round1_lessons_and_lan_regressions() -> void:
+	print("\n[10] Round 1 Regressions: Lessons & LAN Security / Lifecycle / SFX")
+
+	# 1. Boost pads disabled in Lessons 1-5 and enabled in Lesson 6; non-lap tutorials quiet
+	var world := RaceWorld.new()
+	var mgr := LessonManager.new(TEST_PROGRESS_PATH)
+	var all_1_to_5_disabled: bool = true
+	for lid: int in range(1, 6):
+		mgr.start_lesson(lid, world)
+		if world.powerups.boost_pads_enabled:
+			all_1_to_5_disabled = false
+	mgr.start_lesson(6, world)
+	var l6_boost_on: bool = world.powerups.boost_pads_enabled
+	_expect(
+		all_1_to_5_disabled and l6_boost_on,
+		"Boost pads stay disabled in Lessons 1-5 and enabled in Lesson 6 (R1-QA-02 / R1-CC-04)"
+	)
+
+	# Lesson 1 Stop Pad 1 sits clear of Start/Finish x=0 and driving across (-5.55, -9) never boosts
+	var hud1: LessonManager.LessonHudState = mgr.start_lesson(1, world)
+	var pk1: KartPhysics.KartState = world.get_kart(0)
+	var pad0_x: float = float((hud1.world_markers[0]["pos"] as Vector2).x)
+	var l1_max_spd: float = 0.0
+	var l1_cp_dings: int = 0
+	for _i: int in range(90):
+		world.step({0: KartPhysics.KartInput.from_values(0.55, 0.0)}, SimConstants.FIXED_DT)
+		mgr.update(world, SimConstants.FIXED_DT)
+		l1_max_spd = maxf(l1_max_spd, pk1.speed)
+		for ev: Dictionary in world.consume_events():
+			if String(ev["kind"]) == "checkpoint_ding":
+				l1_cp_dings += 1
+	_expect(
+		absf(pad0_x) > 2.0 and pk1.boost_pad_timer == 0.0 and l1_max_spd <= 4.55 and l1_cp_dings == 0,
+		"Lesson 1 Pad 1 clears gantry, never hits boost pad, and suppresses track CP dings (R1-QA-02 / R1-QA-15)",
+		"pad0_x=%.2f max_spd=%.2f cp_dings=%d" % [pad0_x, l1_max_spd, l1_cp_dings]
+	)
+
+	# Lesson 6 power-up whitelist never leaks into subsequent LAN race
+	mgr.start_lesson(6, world)
+	var h_leak := LanMultiplayer.new()
+	h_leak.start_host("HostLeak", "backyard_oval", 1, 3, TEST_GAME_PORT + 10, TEST_DISCOVERY_PORT + 10, "5511")
+	h_leak.host_start_match(world, false)
+	_expect(
+		world.powerups.allowed_powerups.is_empty() and world.powerups.boost_pads_enabled,
+		"Lesson 6 allowed_powerups whitelist does not leak into subsequent LAN races (R1-QA-11 / R1-CC-16)"
+	)
+	h_leak.leave(false)
+
+	# 2. Lesson 5 cone slalom never soft-locks when passing wrong side of Cone 1 (R1-CC-10)
+	var hud5: LessonManager.LessonHudState = mgr.start_lesson(5, world)
+	var pk5: KartPhysics.KartState = world.get_kart(0)
+	# Drive past Cone 1 on the WRONG side (lat = -1.65 instead of +1.65), then follow remaining gates & park
+	var cone0_wrong_side: Vector2 = world.track.sample_at_progress(0.40).pos + world.track.sample_at_progress(0.40).normal_left * (-1.65)
+	var passed_cone0_wrong: bool = false
+	var garage_center: Vector2 = world.track.get_garage_bay()["center"]
+	var west_mid_wp := Vector2(-18.0, 0.0)
+	var curve_exit_wp := Vector2(-11.2, -8.8)
+	var turnin_wp := Vector2(garage_center.x - 2.3, -8.0)
+	var entry_wp := Vector2(garage_center.x, -11.4)
+	var park_stage: int = 0
+	for _step: int in range(4800):
+		if hud5.completed:
+			break
+		var inp := KartPhysics.KartInput.new()
+		var active_gate: Dictionary = _find_active_marker(hud5.world_markers, "gate")
+		if not active_gate.is_empty():
+			if not passed_cone0_wrong:
+				inp.steer = _steer_toward(pk5, cone0_wrong_side, 2.0)
+				inp.throttle = 0.55
+				if pk5.pos.distance_to(cone0_wrong_side) < 1.2:
+					passed_cone0_wrong = true
+			else:
+				inp.steer = hud5.ghost_steer
+				inp.throttle = 0.48
+		else:
+			var in_bay: bool = world.track.is_point_in_garage_bay(pk5.pos, 0.25)
+			if in_bay:
+				inp.steer = 0.0
+				inp.throttle = -0.55 if pk5.speed > 0.15 else (0.25 if pk5.speed < -0.15 else 0.0)
+			else:
+				if park_stage == 0 and pk5.pos.distance_to(west_mid_wp) < 2.2:
+					park_stage = 1
+				if park_stage == 1 and pk5.pos.distance_to(curve_exit_wp) < 2.0:
+					park_stage = 2
+				if park_stage == 2 and pk5.pos.distance_to(turnin_wp) < 1.35:
+					park_stage = 3
+				if park_stage == 3 and pk5.pos.distance_to(entry_wp) < 1.15:
+					park_stage = 4
+				var nav_t: Vector2 = west_mid_wp if park_stage == 0 else (curve_exit_wp if park_stage == 1 else (turnin_wp if park_stage == 2 else (entry_wp if park_stage == 3 else garage_center)))
+				inp.steer = _steer_toward(pk5, nav_t, 2.4)
+				inp.throttle = 0.55 if park_stage <= 2 else (0.28 if pk5.speed < 1.4 else 0.0)
+		world.step({0: inp}, SimConstants.FIXED_DT)
+		hud5 = mgr.update(world, SimConstants.FIXED_DT)
+	_expect(
+		passed_cone0_wrong and hud5.completed and hud5.stars_earned <= 2 and hud5.stars_earned >= 1,
+		"Lesson 5 wrong-side Cone 1 pass advances smoothly without soft-lock and parks cleanly (R1-CC-10)",
+		"wrong_pass=%s completed=%s stars=%d" % [str(passed_cone0_wrong), str(hud5.completed), hud5.stars_earned]
+	)
+
+	# Lesson 5 driving west along south straight outside garage bay never triggers WRONG WAY (R1-QA-14)
+	mgr.start_lesson(5, world)
+	var pk5w: KartPhysics.KartState = world.get_kart(0)
+	pk5w.reset_at(Vector2(2.0, -9.0), PI)
+	pk5w.speed = 3.0
+	for _i: int in range(50):
+		pk5w.pos = Vector2(2.0, -9.0)
+		pk5w.yaw = PI
+		world.step({0: KartPhysics.KartInput.from_values(0.5, 0.0)}, SimConstants.FIXED_DT)
+	_expect(
+		not pk5w.is_wrong_way,
+		"Lesson 5 suppresses false WRONG WAY when lining up for garage bay (R1-QA-14)"
+	)
+
+	# 3. LAN packet validation, control cap, invalid IP rejection & spoofed UDP sender rejection
+	var w_bad := RaceWorld.new()
+	w_bad.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	var good_snap: PackedByteArray = w_bad.pack_snapshot()
+	var bad_trunc: PackedByteArray = good_snap.duplicate()
+	bad_trunc[bad_trunc.size() - 1] = 10  # conf_count = 10 without payload
+	var bad_dup: PackedByteArray = good_snap.duplicate()
+	bad_dup[SimConstants.SNAPSHOT_HEADER_BYTES + SimConstants.SNAPSHOT_KART_BYTES] = 0
+	var bad_big_ctrl: PackedByteArray = ("SKKC" + "{\"pad\":\"" + "A".repeat(2500) + "\"}").to_utf8_buffer()
+	var tmp_cli := LanMultiplayer.new()
+	var bad_ip_err1: Error = tmp_cli.join_room("not.an.ip", TEST_GAME_PORT)
+	var bad_ip_err2: Error = tmp_cli.join_room("999.999.999.999", TEST_GAME_PORT)
+	_expect(
+		LanMultiplayer.parse_snapshot_sample(good_snap).valid
+		and not LanMultiplayer.parse_snapshot_sample(bad_trunc).valid
+		and not LanMultiplayer.parse_snapshot_sample(bad_dup).valid
+		and LanMultiplayer._decode_ctrl_packet(bad_big_ctrl).is_empty()
+		and bad_ip_err1 == ERR_INVALID_PARAMETER
+		and bad_ip_err2 == ERR_INVALID_PARAMETER,
+		"LAN parser/decoder enforces exact snapshot length, unique IDs, 2 KB ctrl cap & IP validation (R1-QA-04 / R1-CC-12)"
+	)
+
+	# 4. End-to-end LAN lifecycle: spoofed sender ignored, countdown/SFX synthesis, REMOTE race finish,
+	#    FINISHED flush + results keepalive, match_epoch restart recovery, and dropped peer -> AI!
+	var port_r1: int = TEST_GAME_PORT + 20
+	var disc_r1: int = TEST_DISCOVERY_PORT + 20
+	var host := LanMultiplayer.new()
+	var cli := LanMultiplayer.new()
+	host.start_host("R1Host", "backyard_oval", SimConstants.GovernorLevel.CRUISER, 1, port_r1, disc_r1, "7391")
+	host.set_broadcast_target("127.0.0.1")
+	cli.join_room("127.0.0.1", port_r1, "R1Client", "7391")
+	for _i: int in range(20):
+		host.poll(SimConstants.FIXED_DT)
+		cli.poll(SimConstants.FIXED_DT)
+		if cli.net_state == LanMultiplayer.NetState.LOBBY:
+			break
+		OS.delay_msec(1)
+
+	# Spoofed DISCONNECT from a different local UDP port must be rejected & must NOT refresh heartbeat
+	var cli_local_port: int = cli._game_udp.get_local_port()
+	var rogue := PacketPeerUDP.new()
+	rogue.bind(0, "127.0.0.1")
+	rogue.set_dest_address("127.0.0.1", cli_local_port)
+	var prev_heard: float = cli._last_host_heard_s
+	cli.poll(0.10)  # advance client clock
+	rogue.put_packet(LanMultiplayer._encode_ctrl_packet({"type": "DISCONNECT", "reason": "Spoofed"}))
+	OS.delay_msec(2)
+	cli.poll(SimConstants.FIXED_DT)
+	var spoof_ignored: bool = (
+		cli.net_state == LanMultiplayer.NetState.LOBBY
+		and absf(cli._last_host_heard_s - prev_heard) < 0.001
+	)
+	rogue.close()
+	_expect(
+		spoof_ignored,
+		"Client rejects spoofed UDP packets from non-host port and does not refresh timeout (R1-QA-04 / R1-CC-12)",
+		"state=%d heard_delta=%.4f" % [int(cli.net_state), cli._last_host_heard_s - prev_heard]
+	)
+
+	# Start countdown match & verify client SFX synthesis + COUNTDOWN->RACING flush + v2 fields
+	var hw := RaceWorld.new()
+	var cw := RaceWorld.new()
+	host.host_start_match(hw, true)
+	var client_sfx_kinds: Dictionary = {}
+	for _i: int in range(210):  # 3.5 s covers full 3-2-1-GO countdown + racing ticks
+		host.poll(SimConstants.FIXED_DT, hw)
+		host.host_step_world(hw, KartPhysics.KartInput.from_values(0.5, 0.0), SimConstants.FIXED_DT)
+		cli.poll(SimConstants.FIXED_DT, cw)
+		for ev: Dictionary in cw.drain_events():
+			client_sfx_kinds[String(ev["kind"])] = int(client_sfx_kinds.get(String(ev["kind"]), 0)) + 1
+		OS.delay_msec(1)
+
+	# Trigger checkpoint, item pickup, turbo, magnet, and finish on host and sync to client
+	var hk0: KartPhysics.KartState = hw.get_kart(0)
+	var hk1: KartPhysics.KartState = hw.get_kart(1)
+	hk0.lap = 2  # Keep Host clearly ahead of Client so Friendly Magnet targets kart 0
+	hk1.checkpoints_cleared = 1
+	hk1.held_powerup = SimConstants.PowerupType.TURBO_STAR
+	hk1.turbo_timer = 2.0
+	hk1.magnet_timer = 2.5
+	hk1.magnet_target_id = 0
+	hk1.lap_timer = 8.40
+	hk1.best_lap_time = 19.25
+	# Finish Host only first -> race MUST stay RACING because Remote client is still driving!
+	hk0.finished = true
+	hk0.finish_time = 21.50
+	host.host_step_world(hw, KartPhysics.KartInput.new(), SimConstants.FIXED_DT)
+	var stayed_racing_for_remote: bool = (hw.race_state == SimConstants.RaceState.RACING)
+
+	# Broadcast twice so interpolation catches up with checkpoint + pickup + turbo + magnet
+	host.broadcast_snapshot(hw)
+	OS.delay_msec(2)
+	for _i: int in range(6):
+		cli.poll(SimConstants.FIXED_DT, cw)
+		for ev: Dictionary in cw.drain_events():
+			client_sfx_kinds[String(ev["kind"])] = int(client_sfx_kinds.get(String(ev["kind"]), 0)) + 1
+
+	# Now finish Remote client too -> host immediately flushes FINISHED snapshot + keepalive works!
+	hk1.finished = true
+	hk1.finish_time = 23.80
+	var snaps_before_fin: int = host.snapshots_sent
+	host.host_step_world(hw, KartPhysics.KartInput.new(), SimConstants.FIXED_DT)
+	var flushed_on_finish: bool = (hw.race_state == SimConstants.RaceState.FINISHED and host.snapshots_sent > snaps_before_fin)
+
+	# Test host_broadcast_results_keepalive (~5 Hz)
+	var snaps_before_ka: int = host.snapshots_sent
+	for _i: int in range(15):  # 0.25 s
+		host.host_broadcast_results_keepalive(hw, SimConstants.FIXED_DT)
+	var keepalive_sent: bool = (host.snapshots_sent > snaps_before_ka)
+
+	for _i: int in range(12):
+		cli.poll(SimConstants.FIXED_DT, cw)
+		for ev: Dictionary in cw.drain_events():
+			client_sfx_kinds[String(ev["kind"])] = int(client_sfx_kinds.get(String(ev["kind"]), 0)) + 1
+		OS.delay_msec(1)
+
+	var ck0: KartPhysics.KartState = cw.get_kart(0)
+	var ck1: KartPhysics.KartState = cw.get_kart(1)
+	_expect(
+		stayed_racing_for_remote and flushed_on_finish and keepalive_sent
+		and cw.race_state == SimConstants.RaceState.FINISHED
+		and absf(ck0.finish_time - 21.50) < 0.05
+		and absf(ck1.best_lap_time - 19.25) < 0.05
+		and ck1.magnet_target_id == 0,
+		"LAN FINISHED flushes immediately, keepalive broadcasts at 5 Hz, and client gets v2 timers & magnet target (R1-CC-01 / R1-QA-10)",
+		"stay=%s flush=%s ka=%s cli_state=%d fin=%.2f best=%.2f mag=%d" % [
+			str(stayed_racing_for_remote), str(flushed_on_finish), str(keepalive_sent),
+			int(cw.race_state), ck0.finish_time, ck1.best_lap_time, ck1.magnet_target_id
+		]
+	)
+	_expect(
+		int(client_sfx_kinds.get("countdown_beep", 0)) >= 2
+		and int(client_sfx_kinds.get("countdown_go", 0)) >= 1
+		and int(client_sfx_kinds.get("checkpoint_ding", 0)) >= 1
+		and int(client_sfx_kinds.get("star_collect", 0)) >= 1
+		and int(client_sfx_kinds.get("turbo_whoosh", 0)) >= 1
+		and int(client_sfx_kinds.get("magnet_hum", 0)) >= 1
+		and int(client_sfx_kinds.get("lap_fanfare", 0)) >= 1,
+		"LAN client synthesises countdown, checkpoint, pickup, turbo, magnet & finish SFX (R1-CC-18)",
+		"sfx=%s" % str(client_sfx_kinds)
+	)
+
+	# 5. Match-epoch rematch recovery when START_MATCH UDP packet is dropped (R1-QA-10 / R1-CC-11)
+	var epoch_rematch_signals: Array[int] = []
+	cli.match_started.connect(func(_c: Dictionary) -> void:
+		epoch_rematch_signals.append(1)
+	)
+	var w_rematch := RaceWorld.new()
+	w_rematch.setup_quick_race("sunny_park", 2, 0, 3, true)
+	w_rematch.match_epoch = (hw.match_epoch % 255) + 1
+	w_rematch.sim_tick = 5  # Much smaller than previous race's sim_tick > 200!
+	var accepted_rematch: bool = cli._handle_client_snapshot_packet(w_rematch.pack_snapshot())
+	_expect(
+		accepted_rematch
+		and cli.get_snapshot_buffer_size() == 1
+		and cli._client_match_epoch == w_rematch.match_epoch
+		and epoch_rematch_signals.size() == 1,
+		"Client resets snapshot buffer automatically on match_epoch change even if START_MATCH dropped (R1-QA-10 / R1-CC-11)",
+		"ok=%s buf=%d ep=%d sigs=%d" % [str(accepted_rematch), cli.get_snapshot_buffer_size(), cli._client_match_epoch, epoch_rematch_signals.size()]
+	)
+
+	# 6. Dropped mid-race REMOTE peer converts to AI on host so race never stalls (R1-QA-10 / R1-CC-02)
+	host.host_start_match(hw, false)
+	var pre_drop_type: int = int(hw.get_kart(1).control_type)
+	cli.leave(true)
+	for _i: int in range(15):
+		host.poll(SimConstants.FIXED_DT, hw)
+		OS.delay_msec(1)
+	var post_drop_type: int = int(hw.get_kart(1).control_type)
+	var has_ai_driver: bool = hw.get_ai_driver(1) != null
+	hw.get_kart(0).finished = true
+	hw.get_kart(0).finish_time = 30.0
+	host.host_step_world(hw, KartPhysics.KartInput.new(), SimConstants.FIXED_DT)
+	_expect(
+		pre_drop_type == int(SimConstants.ControlType.REMOTE)
+		and post_drop_type == int(SimConstants.ControlType.AI)
+		and has_ai_driver
+		and hw.race_state == SimConstants.RaceState.FINISHED,
+		"Dropped mid-race REMOTE peer converts to AI so kart keeps driving and race can finish (R1-QA-10 / R1-CC-02)",
+		"pre=%d post=%d ai=%s state=%d" % [pre_drop_type, post_drop_type, str(has_ai_driver), int(hw.race_state)]
+	)
+
+	cli.leave(false)
 	host.leave(false)

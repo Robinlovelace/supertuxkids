@@ -57,6 +57,7 @@ var step_elapsed: float = 0.0
 # Live per-axis telemetry
 var active_axes: PackedFloat32Array = PackedFloat32Array()
 var rest_values: PackedFloat32Array = PackedFloat32Array()
+var step_baseline: PackedFloat32Array = PackedFloat32Array()
 var axis_min: PackedFloat32Array = PackedFloat32Array()
 var axis_max: PackedFloat32Array = PackedFloat32Array()
 var axis_rest_extreme_flags: Array[bool] = []
@@ -117,6 +118,8 @@ func reset() -> void:
 	active_axes.fill(0.0)
 	rest_values.resize(axis_count)
 	rest_values.fill(0.0)
+	step_baseline.resize(axis_count)
+	step_baseline.fill(0.0)
 	axis_min.resize(axis_count)
 	axis_min.fill(0.0)
 	axis_max.resize(axis_count)
@@ -167,9 +170,11 @@ func restart_step() -> void:
 		Step.ASSIGN_THROTTLE:
 			detected_throttle_axis = -1
 			detected_throttle_inverted = false
+			_capture_step_baseline()
 		Step.ASSIGN_STEER:
 			detected_steer_axis = -1
 			detected_steer_inverted = false
+			_capture_step_baseline()
 		Step.TEST_DRIVE:
 			pass
 	_refresh_step_copy()
@@ -258,7 +263,8 @@ func _update_assign_throttle(dt: float) -> void:
 	var best_delta: float = 0.0
 
 	for i: int in range(axis_count):
-		var delta: float = active_axes[i] - rest_values[i]
+		var base_val: float = step_baseline[i] if i < step_baseline.size() else rest_values[i]
+		var delta: float = active_axes[i] - base_val
 		var a: float = absf(delta)
 		if a > best_abs:
 			best_abs = a
@@ -303,7 +309,8 @@ func _update_assign_steer(dt: float) -> void:
 	for i: int in range(axis_count):
 		if i == detected_throttle_axis:
 			continue
-		var delta: float = active_axes[i] - rest_values[i]
+		var base_val: float = step_baseline[i] if i < step_baseline.size() else rest_values[i]
+		var delta: float = active_axes[i] - base_val
 		var a: float = absf(delta)
 		if a > best_abs:
 			best_abs = a
@@ -378,13 +385,33 @@ func _classify_throttle_ratcheted(axis_idx: int, inverted: bool) -> bool:
 
 
 ## Advances out of STIR_CIRCLES once >= 2 axes have meaningful travel (or force=true).
+## On HANDS_OFF / ASSIGN_THROTTLE / ASSIGN_STEER with force=true (Skip), advances
+## cleanly to TEST_DRIVE with a valid default/partial built_profile.
 func confirm_step(force: bool = false) -> bool:
 	if step == Step.STIR_CIRCLES:
 		if force or can_advance():
 			_enter_step(Step.ASSIGN_THROTTLE)
 			return true
 		return false
+	if force and step < Step.TEST_DRIVE:
+		skip_to_defaults()
+		return true
 	return false
+
+
+## Skips remaining calibration steps, builds a valid default/partial profile,
+## and advances cleanly to Step.TEST_DRIVE ready for live preview and saving.
+func skip_to_defaults() -> T12.T12Profile:
+	built_profile = apply_to_profile()
+	if step != Step.TEST_DRIVE:
+		_enter_step(Step.TEST_DRIVE)
+	calibration_ready.emit(built_profile)
+	return built_profile
+
+
+## Alias for skip_to_defaults() for callers referencing Test Drive directly.
+func skip_to_test_drive() -> T12.T12Profile:
+	return skip_to_defaults()
 
 
 func can_advance() -> bool:
@@ -445,10 +472,33 @@ func apply_to_profile(target_profile: T12.T12Profile = null) -> T12.T12Profile:
 		profile.steer_axis.center_val = clampf(rest_values[s_idx], s_lo, s_hi)
 		profile.steer_axis.inverted = detected_steer_inverted
 
-	# Preserve T12 Aux Ch5 governor binding if it does not collide with throttle/steer
-	if base_preset == T12.Preset.T12_TWIN_STICK or base_preset == T12.Preset.T12_SINGLE_STICK:
-		if profile.aux_governor_axis == detected_throttle_axis or profile.aux_governor_axis == detected_steer_axis:
-			profile.aux_governor_axis = -1
+	# Guard against throttle/steer colliding when partially skipped after throttle assignment
+	if detected_throttle_axis >= 0 and detected_steer_axis < 0 and profile.steer_axis.axis_index == detected_throttle_axis:
+		profile.steer_axis.axis_index = 1 if detected_throttle_axis == 0 else 0
+
+	var primary_t: int = profile.throttle_axis.axis_index
+	var primary_s: int = profile.steer_axis.axis_index
+
+	# Clear ALL secondary axis bindings colliding with throttle or steer
+	if profile.aux_governor_axis == primary_t or profile.aux_governor_axis == primary_s:
+		profile.aux_governor_axis = -1
+	if profile.aux_powerup_axis == primary_t or profile.aux_powerup_axis == primary_s:
+		profile.aux_powerup_axis = -1
+	if profile.reverse_axis_index == primary_t or profile.reverse_axis_index == primary_s:
+		profile.reverse_axis_index = -1
+	if profile.aux_reset_axis == primary_t or profile.aux_reset_axis == primary_s:
+		profile.aux_reset_axis = -1
+	if profile.aux_camera_axis == primary_t or profile.aux_camera_axis == primary_s:
+		profile.aux_camera_axis = -1
+	if profile.alt_steer_axis_index == primary_t or profile.alt_steer_axis_index == primary_s:
+		profile.alt_steer_axis_index = -1
+
+	# Clear gamepad trigger & alt-steer shortcuts whenever calibrating custom axes,
+	# an RC transmitter, or any non-gamepad profile (e.g. generic "STM32 Joystick")
+	var custom_calibrated: bool = (detected_throttle_axis >= 0 or detected_steer_axis >= 0)
+	if custom_calibrated or base_preset != T12.Preset.STANDARD_GAMEPAD or T12.is_rc_transmitter_name(device_name):
+		profile.alt_steer_axis_index = -1
+		profile.use_gamepad_triggers = false
 
 	profile.calibrated = (detected_throttle_axis >= 0 and detected_steer_axis >= 0)
 	built_profile = profile
@@ -480,6 +530,15 @@ func get_status_dict() -> Dictionary:
 	}
 
 
+func _capture_step_baseline() -> void:
+	step_baseline = active_axes.duplicate()
+	if step_baseline.size() != axis_count:
+		var old_sz: int = step_baseline.size()
+		step_baseline.resize(axis_count)
+		for i: int in range(old_sz, axis_count):
+			step_baseline[i] = 0.0
+
+
 func _enter_step(next_step: Step) -> void:
 	step = next_step
 	step_elapsed = 0.0
@@ -488,6 +547,8 @@ func _enter_step(next_step: Step) -> void:
 	_candidate_sign = 0.0
 	_assign_hold = 0.0
 	_stir_full_hold = 0.0
+	if next_step == Step.ASSIGN_THROTTLE or next_step == Step.ASSIGN_STEER:
+		_capture_step_baseline()
 	_refresh_step_copy()
 	step_changed.emit(int(step), title_text)
 

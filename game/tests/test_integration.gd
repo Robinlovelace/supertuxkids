@@ -40,9 +40,10 @@ func _run_all_async() -> void:
 	await _test_flow_lan_lobby_host_and_start(app)
 	await _test_flow_parent_corner_ceiling_and_persistence(app)
 	await _test_fast_mode_and_touch_piping(app)
+	await _test_r1_render_ui_hud_app_regressions(app)
 
 	# Tear down AppMain completely and verify zero leaked/orphaned nodes
-	print("\n[8] Teardown & Zero Leaked / Orphaned Nodes Check")
+	print("\n[9] Teardown & Zero Leaked / Orphaned Nodes Check")
 	app.enter_title()
 	root.remove_child(app)
 	app.queue_free()
@@ -511,3 +512,300 @@ func _test_fast_mode_and_touch_piping(app: AppMain) -> void:
 		app.is_touch_mode_active() and app.hud_overlay.visible,
 		"Touch gimbals mode pipes touch state and updates HudOverlay without errors"
 	)
+
+
+# ==============================================================================
+# [8] Round 1 Render, HUD, Android Touch, Calibration & LAN Regressions
+# ==============================================================================
+
+func _test_r1_render_ui_hud_app_regressions(app: AppMain) -> void:
+	print("\n[8] Round 1 Regressions: Top Banner, Boost Visibility, Shadow Restore, Touch Single-Fire, Cal & LAN")
+
+	# 8a. Lesson 5 top-centre Tutorial Banner, hidden boost pads, and non-lap top-left HUD
+	app.apply_parent_settings({"touch_gimbals_mode": "off"}, false)
+	app.start_lesson_session(5)
+	app.sync_visuals_and_audio(0.0)
+	await process_frame
+	await process_frame
+
+	var tut_panel: Control = app.hud_overlay._tutorial_panel
+	var tut_bottom: float = tut_panel.global_position.y + tut_panel.size.y
+	_expect(
+		tut_panel.visible and tut_panel.global_position.y < 80.0 and tut_bottom < 170.0,
+		"R1-QA-01: Tutorial Banner docks cleanly at top-centre above track (clear of Lesson 5 garage bay)",
+		"y=%.1f bottom=%.1f" % [tut_panel.global_position.y, tut_bottom]
+	)
+
+	var l5_lap_txt: String = app.hud_overlay._tl_lap_lbl.text
+	app.start_lesson_session(1)
+	app.sync_visuals_and_audio(0.0)
+	var l1_lap_txt: String = app.hud_overlay._tl_lap_lbl.text
+	app.start_lesson_session(4)
+	app.sync_visuals_and_audio(0.0)
+	var l4_lap_txt: String = app.hud_overlay._tl_lap_lbl.text
+	_expect(
+		l5_lap_txt.begins_with("SLALOM")
+		and l1_lap_txt.begins_with("PADS")
+		and l4_lap_txt.begins_with("LAP "),
+		"R1-CC-19/R1-QA-15: Non-lap lessons show objective progress; lap lessons keep LAP x/y",
+		"L5='%s' L1='%s' L4='%s'" % [l5_lap_txt, l1_lap_txt, l4_lap_txt]
+	)
+
+	# 8b. Boost chevron pad visibility in TrackRenderer (hidden in Lessons 1-5, visible in Races)
+	app.start_lesson_session(1)
+	app.sync_visuals_and_audio(0.0)
+	var boost_nodes: Array = app.track_renderer._boost_pad_nodes
+	var all_hidden_in_lesson: bool = not boost_nodes.is_empty()
+	for bn: Variant in boost_nodes:
+		if (bn as Node3D).visible:
+			all_hidden_in_lesson = false
+
+	app.start_race_session({
+		"track_id": "backyard_oval",
+		"laps": 2,
+		"governor_idx": 1,
+		"human_count": 1,
+		"ai_count": 1,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	app.sync_visuals_and_audio(0.0)
+	var all_visible_in_race: bool = not app.track_renderer._boost_pad_nodes.is_empty()
+	for bn: Variant in app.track_renderer._boost_pad_nodes:
+		if not (bn as Node3D).visible:
+			all_visible_in_race = false
+
+	_expect(
+		all_hidden_in_lesson and all_visible_in_race,
+		"R1-QA-02/R1-CC-04: TrackRenderer hides boost pads in Lessons 1-5 and shows them in Races",
+		"lesson_hidden=%s race_visible=%s count=%d" % [str(all_hidden_in_lesson), str(all_visible_in_race), boost_nodes.size()]
+	)
+
+	# 8c. KartRenderer.set_fast_mode(false) restores shadows on chassis/wheels cleanly
+	app.kart_renderer.set_fast_mode(true)
+	var kart_root: Node3D = app.kart_renderer.get_kart_node(0)
+	var off_casters: int = _count_shadow_casters(kart_root)
+	app.kart_renderer.set_fast_mode(false)
+	var restored_casters: int = _count_shadow_casters(kart_root)
+	var num_plate: MeshInstance3D = kart_root.find_child("NumberPlate", true, false) as MeshInstance3D
+	_expect(
+		off_casters == 0
+		and restored_casters > 0
+		and num_plate != null
+		and num_plate.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF,
+		"R1-CC-19: KartRenderer.set_fast_mode(false) restores intended kart shadow casters cleanly",
+		"off=%d restored=%d" % [off_casters, restored_casters]
+	)
+
+	# 8d. Android Touch Power-Up single-fire, disabled-mode guard, and Lessons 1-5 auto-hide
+	app.apply_parent_settings({"touch_gimbals_mode": "off"}, false)
+	app.sync_visuals_and_audio(0.0)
+	var touch_off_ev := InputEventScreenTouch.new()
+	touch_off_ev.index = 0
+	touch_off_ev.pressed = true
+	touch_off_ev.position = app.hud_overlay._throttle_gimbal.get_global_rect().get_center()
+	var ignored_when_off: bool = not app.hud_overlay.handle_touch_event(touch_off_ev)
+
+	app.apply_parent_settings({"touch_gimbals_mode": "on"}, false)
+	app.start_lesson_session(1)
+	app.sync_visuals_and_audio(0.0)
+	var hidden_in_l1: bool = not app.hud_overlay._touch_powerup_btn.visible
+	var cam_no_prefix: bool = not app.hud_overlay._tr_cam_btn.text.begins_with("[C] ")
+
+	app.start_race_session({
+		"track_id": "backyard_oval",
+		"laps": 2,
+		"governor_idx": 1,
+		"human_count": 1,
+		"ai_count": 0,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	app.sync_visuals_and_audio(0.0)
+	await process_frame
+	var pu_btn: Button = app.hud_overlay._touch_powerup_btn
+	var pu_shown_in_race: bool = pu_btn.visible and not app.hud_overlay._powerup_panel.visible
+	var pu_ignores_mouse: bool = (pu_btn.mouse_filter == Control.MOUSE_FILTER_IGNORE)
+
+	var pu_fires: Array[int] = [0]
+	var pu_cb: Callable = func() -> void: pu_fires[0] += 1
+	app.hud_overlay.touch_powerup_pressed.connect(pu_cb)
+	var pu_center: Vector2 = pu_btn.get_global_rect().get_center()
+	var td := InputEventScreenTouch.new()
+	td.index = 5
+	td.pressed = true
+	td.position = pu_center
+	var tu := InputEventScreenTouch.new()
+	tu.index = 5
+	tu.pressed = false
+	tu.position = pu_center
+	app.hud_overlay.handle_touch_event(td)
+	app.hud_overlay.handle_touch_event(tu)
+	app.hud_overlay.touch_powerup_pressed.disconnect(pu_cb)
+
+	# Verify single-fire propagation into T12Input (fires on poll 1, cleared on poll 2)
+	app._pipe_touch_into_input()
+	var f1: Array[T12Input.ControlFrame] = app.t12_input.poll_all()
+	app._pipe_touch_into_input()
+	var f2: Array[T12Input.ControlFrame] = app.t12_input.poll_all()
+	var single_input_pulse: bool = (not f1.is_empty() and f1[0].powerup_pressed and not f2[0].powerup_pressed)
+
+	_expect(
+		ignored_when_off and hidden_in_l1 and cam_no_prefix and pu_shown_in_race and pu_ignores_mouse and pu_fires[0] == 1 and single_input_pulse,
+		"R1-QA-13/R1-CC-13: Touch power-up hides in L1-5, ignores touch when OFF, hides 1P duplicate card, and single-fires",
+		"off=%s l1=%s cam=%s race=%s mf=%s fires=%d pulse=%s" % [
+			str(ignored_when_off), str(hidden_in_l1), str(cam_no_prefix), str(pu_shown_in_race),
+			str(pu_ignores_mouse), pu_fires[0], str(single_input_pulse),
+		]
+	)
+	app.apply_parent_settings({"touch_gimbals_mode": "off"}, false)
+
+	# 8e. Calibration single source of truth, no-controller save guard, skip, and mid-wizard disconnect
+	app.t12_input.use_virtual_devices = true
+	app.t12_input.clear_virtual_joypads()
+	app.t12_input.auto_assign_slots(1, false)
+	var preset_before_save: int = app.t12_input.get_slot(0).preset
+	app.open_calibration_screen()
+	await process_frame
+	app._step_calibration(SimConstants.FIXED_DT)
+	var save_disabled_no_dev: bool = app.menu_ui._cal_save_btn.disabled
+	app.menu_ui.save_calibration.emit({})
+	var preset_after_save: int = app.t12_input.get_slot(0).preset
+	_expect(
+		preset_before_save == T12Input.Preset.KEYBOARD_P1
+		and preset_after_save == T12Input.Preset.KEYBOARD_P1
+		and save_disabled_no_dev,
+		"R1-QA-05/R1-CC-09: Saving calibration with no USB controller preserves Slot 0 KEYBOARD_P1"
+	)
+
+	app.t12_input.register_virtual_joypad(0, "RadioMaster T12 EdgeTX", "guid-cal-r1", 8)
+	app.t12_input.set_virtual_axes(0, PackedFloat32Array([0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+	app.open_calibration_screen()
+	await process_frame
+	for _i: int in range(36):
+		app._step_calibration(SimConstants.FIXED_DT)
+	# Press Next via MenuUI button directly (proves zero duplicate step mutation across MenuUI + AppMain)
+	app.menu_ui._cal_next_btn.pressed.emit()
+	var single_step_ok: bool = (
+		app.calibration_wizard.step == CalibrationWizard.Step.ASSIGN_THROTTLE
+		and app.calibration_wizard.built_profile == null
+	)
+	# Skip advances cleanly to TEST_DRIVE
+	app.menu_ui._cal_next_btn.pressed.emit()
+	var skip_to_test_ok: bool = (
+		app.calibration_wizard.step == CalibrationWizard.Step.TEST_DRIVE
+		and app.calibration_wizard.built_profile != null
+	)
+	# Disconnect calibrated device mid-wizard
+	app.t12_input.clear_virtual_joypads()
+	app._step_calibration(SimConstants.FIXED_DT)
+	var disconnect_reset_ok: bool = (
+		app._selected_cal_device_id == -1
+		and not app.menu_ui._cal_device_option.visible
+		and app.menu_ui._cal_save_btn.disabled
+	)
+	_expect(
+		single_step_ok and skip_to_test_ok and disconnect_reset_ok,
+		"R1-QA-07/R1-CC-09: Calibration Next single-steps, Skip enters TEST_DRIVE, and disconnect resets UI cleanly",
+		"next=%s skip=%s disc=%s" % [str(single_step_ok), str(skip_to_test_ok), str(disconnect_reset_ok)]
+	)
+	app.enter_title()
+
+	# 8f. Mid-lesson T12 hotplug, 3P/4P controller helper note, and LAN lifecycle fixes
+	app.t12_input.clear_virtual_joypads()
+	app.start_lesson_session(1)
+	var pre_hp_preset: int = app.t12_input.get_slot(0).preset
+	app.t12_input.register_virtual_joypad(2, "RadioMaster T12 EdgeTX", "guid-hotplug-r1", 8)
+	app._on_joypad_connected(2, "RadioMaster T12 EdgeTX", true)
+	var post_hp_slot: T12Input.PlayerSlot = app.t12_input.get_slot(0)
+	_expect(
+		pre_hp_preset == T12Input.Preset.KEYBOARD_P1
+		and post_hp_slot.device_id == 2
+		and post_hp_slot.preset == T12Input.Preset.T12_TWIN_STICK,
+		"R1-QA-06: Plugging in T12 USB-C mid-lesson binds Slot 0 immediately",
+		"pre=%d post_id=%d post_preset=%d" % [pre_hp_preset, post_hp_slot.device_id, post_hp_slot.preset]
+	)
+	app.t12_input.clear_virtual_joypads()
+
+	# 3-4P Race Setup friendly controller note
+	app.open_race_setup(true)
+	app.menu_ui._rs_human_btns[2].pressed.emit()  # Select 3P with 0 USB controllers
+	_expect(
+		app.menu_ui._rs_ctrl_note_lbl.visible
+		and app.menu_ui._rs_ctrl_note_lbl.text.contains("3 players"),
+		"R1-QA-17/R1-CC-17: 3-4P Race Setup displays friendly controller note when <N inputs connected"
+	)
+
+	# LAN lobby dropdown wiring, empty port fallback, client results/disconnect/race-setup cleanup
+	app.apply_parent_settings({"speed_cap_ceiling": SimConstants.GovernorLevel.TURBO}, false)
+	app.open_lan_lobby()
+	app.lan_multiplayer.set_broadcast_target("127.0.0.1")
+	app.menu_ui.lan_host_requested.emit("HostR1", "backyard_oval", SimConstants.GovernorLevel.CRUISER)
+	app.menu_ui.update_lan_lobby(app.lan_multiplayer.get_lobby_state())
+	app.menu_ui._lan_track_option.select(3)  # toyroom_circuit
+	app.menu_ui._lan_track_option.item_selected.emit(3)
+	app.menu_ui._lan_gov_option.select(SimConstants.GovernorLevel.CLUB)
+	app.menu_ui._lan_gov_option.item_selected.emit(SimConstants.GovernorLevel.CLUB)
+	var host_dropdown_ok: bool = (
+		app.lan_multiplayer.track_id == "toyroom_circuit"
+		and app.lan_multiplayer.governor_index == SimConstants.GovernorLevel.CLUB
+	)
+
+	var joined_ports: Array[int] = []
+	var jp_cb: Callable = func(_ip: String, port: int, _name: String) -> void: joined_ports.append(port)
+	app.menu_ui.lan_join_requested.connect(jp_cb)
+	app.menu_ui._lan_port_edit.text = ""
+	# Find the Connect button by simulating its logic via empty port
+	var connect_btns: Array[Node] = app.menu_ui.find_children("*", "Button", true, false)
+	for b_node: Node in connect_btns:
+		var b: Button = b_node as Button
+		if b.text == "Connect":
+			b.pressed.emit()
+			break
+	app.menu_ui.lan_join_requested.disconnect(jp_cb)
+	var empty_port_ok: bool = (not joined_ports.is_empty() and joined_ports[0] == 45872)
+
+	# Simulate LAN client on Results -> disabled "Waiting for Host...", Race Setup leaves LAN, disconnect from PAUSED returns to lobby
+	app.lan_multiplayer.leave(false)
+	app.lan_multiplayer.role = LanMultiplayer.Role.CLIENT
+	app._resume_play_state = AppMain.AppState.PLAYING_LAN
+	app.state = AppMain.AppState.RESULTS
+	app.menu_ui.show_screen("results", app._build_race_results_context())
+	var client_res_disabled: bool = (
+		app.menu_ui._res_race_again_btn.disabled
+		and app.menu_ui._res_race_again_btn.text == "Waiting for Host..."
+	)
+	app.menu_ui._res_change_track_btn.pressed.emit()
+	app._sync_state_from_menu()
+	var left_lan_on_setup: bool = (
+		app.state == AppMain.AppState.RACE_SETUP
+		and app.lan_multiplayer.role == LanMultiplayer.Role.IDLE
+	)
+
+	app.lan_multiplayer.role = LanMultiplayer.Role.CLIENT
+	app._resume_play_state = AppMain.AppState.PLAYING_LAN
+	app.state = AppMain.AppState.PAUSED
+	app._on_lan_disconnected("host left")
+	var disc_from_paused_ok: bool = (app.state == AppMain.AppState.LAN_LOBBY)
+
+	_expect(
+		host_dropdown_ok and empty_port_ok and client_res_disabled and left_lan_on_setup and disc_from_paused_ok,
+		"R1-QA-10/R1-CC-14: LAN lobby dropdowns, empty port=45872, client Results lock, Race Setup leave, and PAUSED disconnect work cleanly",
+		"drop=%s port=%s res=%s setup=%s disc=%s" % [
+			str(host_dropdown_ok), str(empty_port_ok), str(client_res_disabled), str(left_lan_on_setup), str(disc_from_paused_ok),
+		]
+	)
+
+	app.enter_title()
+
+
+func _count_shadow_casters(node: Node) -> int:
+	if node == null:
+		return 0
+	var count: int = 0
+	if node is GeometryInstance3D:
+		if (node as GeometryInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			count += 1
+	for child: Node in node.get_children():
+		count += _count_shadow_casters(child)
+	return count

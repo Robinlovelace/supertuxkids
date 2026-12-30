@@ -24,6 +24,7 @@ func _init() -> void:
 	_test_ai_full_laps_all_tracks_and_rubberbanding()
 	_test_countdown_family_catchup_and_events()
 	_test_lan_snapshot_roundtrip()
+	_test_round1_sim_regressions()
 
 	var elapsed_ms: float = float(Time.get_ticks_usec() - start_usec) / 1000.0
 	print("\n=== Summary: %d passed, %d failed (%.1f ms) ===" % [passed, failed, elapsed_ms])
@@ -825,4 +826,309 @@ func _test_lan_snapshot_roundtrip() -> void:
 	_expect(
 		not client.apply_snapshot(bad_magic) and not client.apply_snapshot(truncated),
 		"apply_snapshot safely rejects invalid magic or truncated buffers"
+	)
+
+
+func _test_round1_sim_regressions() -> void:
+	print("\n[13] Round 1 Regressions: Boost Gating, REMOTE Control, Collisions, Progress & Snapshot v2")
+
+	# 1. Boost pads disabled in Tutorial mode, enabled in Racing, and allowed_powerups cleared on setup
+	var w_tut := RaceWorld.new()
+	w_tut.setup_tutorial("backyard_oval")
+	w_tut.set_governor(SimConstants.GovernorLevel.TURTLE)
+	var bpad0: TrackData.PadDef = w_tut.track.get_boost_pads()[1]  # south straight pad (-5.55, -9.0)
+	var kt: KartPhysics.KartState = w_tut.get_kart(0)
+	kt.reset_at(Vector2(-8.0, -9.0), 0.0)
+	var max_tut_spd: float = 0.0
+	var boost_evs: int = 0
+	for _i: int in range(90):
+		w_tut.step({0: KartPhysics.KartInput.from_values(0.7, 0.0)}, SimConstants.FIXED_DT)
+		max_tut_spd = maxf(max_tut_spd, kt.speed)
+		for ev: Dictionary in w_tut.consume_events():
+			if String(ev.get("vfx", "")) == "boost_pad":
+				boost_evs += 1
+	_expect(
+		not w_tut.powerups.boost_pads_enabled
+		and kt.boost_pad_timer == 0.0
+		and boost_evs == 0
+		and max_tut_spd <= SimConstants.governor_max_speed(SimConstants.GovernorLevel.TURTLE) + 0.05
+		and kt.pos.x > bpad0.pos.x,
+		"Tutorial mode disables boost chevron pads (R1-QA-02 / R1-CC-04)",
+		"enabled=%s timer=%.2f evs=%d max_spd=%.2f x=%.2f" % [
+			str(w_tut.powerups.boost_pads_enabled), kt.boost_pad_timer, boost_evs, max_tut_spd, kt.pos.x
+		]
+	)
+
+	w_tut.powerups.set_allowed_powerups([SimConstants.PowerupType.TURBO_STAR, SimConstants.PowerupType.BUBBLE_SHIELD])
+	w_tut.setup_quick_race("backyard_oval", 1, 1, 3, false)
+	_expect(
+		w_tut.powerups.allowed_powerups.is_empty() and w_tut.powerups.boost_pads_enabled,
+		"setup_race / setup_from_track clears allowed_powerups and enables boost pads (R1-QA-11 / R1-CC-16)"
+	)
+
+	# 2. SimConstants.is_player_controlled() & ControlType.REMOTE inclusion
+	_expect(
+		SimConstants.is_player_controlled(SimConstants.ControlType.HUMAN)
+		and SimConstants.is_player_controlled(SimConstants.ControlType.REMOTE)
+		and not SimConstants.is_player_controlled(SimConstants.ControlType.AI),
+		"SimConstants.is_player_controlled() returns true for HUMAN and REMOTE, false for AI"
+	)
+
+	var w_lan := RaceWorld.new()
+	w_lan.setup_race("backyard_oval", [
+		{"name": "Host", "control_type": SimConstants.ControlType.HUMAN, "palette_index": 0},
+		{"name": "RemoteKid", "control_type": SimConstants.ControlType.REMOTE, "palette_index": 1},
+		{"name": "Pip", "control_type": SimConstants.ControlType.AI, "palette_index": 2},
+	], SimConstants.RaceState.RACING, 1)
+	var host_k: KartPhysics.KartState = w_lan.get_kart(0)
+	var rem_k: KartPhysics.KartState = w_lan.get_kart(1)
+	var ai_k: KartPhysics.KartState = w_lan.get_kart(2)
+	host_k.finished = true
+	host_k.finish_time = 10.0
+	w_lan.step({}, SimConstants.FIXED_DT)
+	var still_racing_while_remote_active: bool = (w_lan.race_state == SimConstants.RaceState.RACING)
+	rem_k.finished = true
+	rem_k.finish_time = 12.0
+	w_lan.step({}, SimConstants.FIXED_DT)
+	var finished_after_remote_done: bool = (w_lan.race_state == SimConstants.RaceState.FINISHED)
+	_expect(
+		still_racing_while_remote_active and finished_after_remote_done,
+		"RaceWorld waits for ControlType.REMOTE karts before finishing (R1-QA-03 / R1-CC-02)"
+	)
+
+	# Family Catch-Up and AI rubber-banding include REMOTE players
+	w_lan.setup_race("sunny_park", [
+		{"name": "Host", "control_type": SimConstants.ControlType.HUMAN, "palette_index": 0},
+		{"name": "RemoteKid", "control_type": SimConstants.ControlType.REMOTE, "palette_index": 1},
+		{"name": "Pip", "control_type": SimConstants.ControlType.AI, "palette_index": 2},
+	], SimConstants.RaceState.RACING, 3)
+	w_lan.set_family_catchup(true)
+	host_k = w_lan.get_kart(0)
+	rem_k = w_lan.get_kart(1)
+	ai_k = w_lan.get_kart(2)
+	var ai_drv: AIDriver = w_lan.get_ai_driver(2)
+	host_k.lap = 2
+	host_k.checkpoints_cleared = 1
+	host_k.pos = w_lan.track.sample_at_progress(0.25).pos
+	host_k.track_s = w_lan.track.sample_at_progress(0.25).s
+	host_k.total_race_progress = 1.25
+	var s_rem: TrackData.SplineSample = w_lan.track.sample_at_progress(0.02)
+	rem_k.lap = 1
+	rem_k.checkpoints_cleared = 0
+	rem_k.pos = s_rem.pos
+	rem_k.yaw = atan2(s_rem.tangent.y, s_rem.tangent.x)
+	rem_k.track_s = s_rem.s
+	rem_k.total_race_progress = 0.02
+	rem_k.speed = 7.4
+	for _i: int in range(60):
+		rem_k.pos = s_rem.pos
+		rem_k.yaw = atan2(s_rem.tangent.y, s_rem.tangent.x)
+		w_lan.step({1: KartPhysics.KartInput.from_values(1.0, 0.0)}, SimConstants.FIXED_DT)
+	var expected_cu: float = SimConstants.governor_max_speed(w_lan.governor_index) * SimConstants.FAMILY_CATCHUP_MULT
+	rem_k.total_race_progress = 0.10
+	host_k.total_race_progress = 1.50
+	ai_k.total_race_progress = 0.10 + (18.0 / w_lan.track.total_length)
+	var rb_vs_remote: float = ai_drv.compute_rubberband_scale(ai_k, w_lan.karts, w_lan.track)
+	_expect(
+		absf(rem_k.speed - expected_cu) < 0.08 and absf(rb_vs_remote - 0.80) < 0.001,
+		"Family Catch-Up and AI rubber-banding include REMOTE players",
+		"rem_spd=%.3f expected=%.3f rb=%.3f" % [rem_k.speed, expected_cu, rb_vs_remote]
+	)
+
+	# 3. Post-bump soft-border clamp, 0.25 s bump SFX cooldown, and bump-across-checkpoint
+	var w_col := RaceWorld.new()
+	w_col.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	var c0: KartPhysics.KartState = w_col.get_kart(0)
+	var c1: KartPhysics.KartState = w_col.get_kart(1)
+	# Squeeze c0 right against south outer foam border (y = -9.0 - 3.25 = -12.25) with c1
+	c0.reset_at(Vector2(2.0, -11.55), 0.0)
+	c1.reset_at(Vector2(2.0, -10.55), 0.0)
+	c1.bubble_timer = 5.0
+	var max_wall_pen: float = 0.0
+	var bump_sfx_count: int = 0
+	for _i: int in range(60):
+		c1.pos = c0.pos + Vector2(0.0, 0.90)  # Keep pressing c0 toward south wall
+		w_col.step({
+			0: KartPhysics.KartInput.from_values(0.0, 0.0),
+			1: KartPhysics.KartInput.from_values(0.0, 0.0),
+		}, SimConstants.FIXED_DT)
+		var p_wall: TrackData.ProjectionResult = w_col.track.project_point(c0.pos)
+		max_wall_pen = maxf(max_wall_pen, p_wall.corridor_sdf + SimConstants.KART_RADIUS)
+		for ev: Dictionary in w_col.consume_events():
+			if String(ev["kind"]) == "bumper_boing" or String(ev["kind"]) == "bubble_pop":
+				bump_sfx_count += 1
+	_expect(
+		max_wall_pen <= 0.005 and bump_sfx_count <= 5,
+		"Kart-vs-kart bumps near wall stay clamped inside corridor and throttle SFX (R1-QA-09 / R1-CC-05)",
+		"max_pen=%.4f sfx_in_1s=%d" % [max_wall_pen, bump_sfx_count]
+	)
+
+	# Bump across checkpoint must count cleanly on the exact tick
+	var w_cpb := RaceWorld.new()
+	w_cpb.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	var cp0: TrackData.CheckpointDef = w_cpb.track.get_checkpoints()[0]
+	var kb0: KartPhysics.KartState = w_cpb.get_kart(0)
+	var kb1: KartPhysics.KartState = w_cpb.get_kart(1)
+	var cp_yaw: float = atan2(cp0.forward.y, cp0.forward.x)
+	kb0.reset_at(cp0.center - cp0.forward * 0.06, cp_yaw, cp0.s - 0.06)
+	kb1.reset_at(cp0.center - cp0.forward * 0.55, cp_yaw, cp0.s - 0.55)
+	w_cpb.step({}, SimConstants.FIXED_DT)
+	_expect(
+		kb0.checkpoints_cleared == 1,
+		"Kart bumped forward across checkpoint gate still registers checkpoint (R1-CC-05)",
+		"cp=%d" % kb0.checkpoints_cleared
+	)
+
+	# 4. Anti-pinning gated on active throttle & disabled in Lesson 5 garage bay
+	var w_gar := RaceWorld.new()
+	w_gar.setup_tutorial("backyard_oval")
+	w_gar.set_garage_bay_open(true)
+	var bay: Dictionary = w_gar.track.get_garage_bay()
+	var bay_c: Vector2 = bay["center"]
+	var kg: KartPhysics.KartState = w_gar.get_kart(0)
+	# Touch south back wall of garage bay nose-first while coasting & with light throttle
+	kg.reset_at(Vector2(bay_c.x, bay_c.y - 0.85), -PI * 0.5)
+	kg.speed = 0.55
+	var yaw_before_gar: float = kg.yaw
+	for _i: int in range(10):
+		KartPhysics.step_kart(kg, KartPhysics.KartInput.from_values(0.0, 0.0), w_gar.track, 0, 1.0, SimConstants.FIXED_DT)
+	var yaw_shift_coast: float = absf(wrapf(kg.yaw - yaw_before_gar, -PI, PI))
+	var max_spd_coast: float = absf(kg.speed)
+	kg.reset_at(Vector2(bay_c.x, bay_c.y - 0.85), -PI * 0.5)
+	kg.speed = 0.55
+	KartPhysics.step_kart(kg, KartPhysics.KartInput.from_values(0.35, 0.0), w_gar.track, 0, 1.0, SimConstants.FIXED_DT)
+	var yaw_shift_gar: float = absf(wrapf(kg.yaw - yaw_before_gar, -PI, PI))
+	_expect(
+		yaw_shift_coast < 0.02 and max_spd_coast < 0.6 and yaw_shift_gar < 0.02 and absf(kg.speed) < 0.8,
+		"Soft-border anti-pinning does not twist/kick coasting or parking karts in garage bay (R1-QA-14 / R1-CC-06)",
+		"dyaw_coast=%.3f spd_coast=%.2f dyaw_gar=%.3f spd_gar=%.2f" % [yaw_shift_coast, max_spd_coast, yaw_shift_gar, kg.speed]
+	)
+
+	# 5. Figure-8 curved start grid ranking & checkpoint-anchored progress anti-inflation
+	var w_f8 := RaceWorld.new()
+	w_f8.setup_quick_race("backyard_figure8", 4, 0, 3, true)
+	var grid_ranks_ok: bool = (
+		w_f8.get_kart(0).rank == 1
+		and w_f8.get_kart(1).rank == 2
+		and w_f8.get_kart(2).rank == 3
+		and w_f8.get_kart(3).rank == 4
+	)
+	_expect(
+		grid_ranks_ok,
+		"Figure-8 start grid ranks Slot 0..3 strictly as 1st..4th (R1-QA-18)",
+		"ranks=%d,%d,%d,%d" % [w_f8.get_kart(0).rank, w_f8.get_kart(1).rank, w_f8.get_kart(2).rank, w_f8.get_kart(3).rank]
+	)
+
+	# Wrong branch at Figure-8 crossover (p snaps to 0.725 with CP=0) never promotes to 1st
+	var kf0: KartPhysics.KartState = w_f8.get_kart(0)
+	var kf1: KartPhysics.KartState = w_f8.get_kart(1)
+	kf0.checkpoints_cleared = 0
+	kf0.track_progress = 0.725
+	kf0.total_race_progress = w_f8._compute_total_progress(kf0)
+	kf1.checkpoints_cleared = 0
+	kf1.track_progress = 0.15
+	kf1.total_race_progress = w_f8._compute_total_progress(kf1)
+	_expect(
+		kf0.total_race_progress < 0.0 and kf0.total_race_progress < kf1.total_race_progress,
+		"Figure-8 wrong branch (p=0.725, CP=0) cannot jump ahead of forward racer (R1-QA-08)",
+		"wrong=%.3f legal=%.3f" % [kf0.total_race_progress, kf1.total_race_progress]
+	)
+
+	# Reverse from start grid (p=0.74, CP=0) and reverse past Start/Finish after CP 1 (p=0.98, CP=1)
+	var w_rev := RaceWorld.new()
+	w_rev.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	var kr0: KartPhysics.KartState = w_rev.get_kart(0)
+	kr0.checkpoints_cleared = 0
+	kr0.track_progress = 0.74
+	var rev_grid_prog: float = w_rev._compute_total_progress(kr0)
+	kr0.checkpoints_cleared = 1
+	kr0.track_progress = 0.98
+	var rev_after_cp1_prog: float = w_rev._compute_total_progress(kr0)
+	_expect(
+		rev_grid_prog < 0.0 and absf(rev_after_cp1_prog - 0.25) < 0.001,
+		"Reversing from grid or past Start/Finish after CP 1 never inflates race progress (R1-CC-16)",
+		"rev_grid=%.3f rev_cp1=%.3f" % [rev_grid_prog, rev_after_cp1_prog]
+	)
+
+	# 6. Snapshot v2 timers/epoch/magnet_target_id roundtrip & atomic pre-mutation rejection
+	var w_s_host := RaceWorld.new()
+	w_s_host.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	w_s_host.match_epoch = 7
+	w_s_host.sim_tick = 321
+	var sh0: KartPhysics.KartState = w_s_host.get_kart(0)
+	var sh1: KartPhysics.KartState = w_s_host.get_kart(1)
+	sh0.lap_timer = 12.34
+	sh0.best_lap_time = 23.45
+	sh0.finish_time = 45.67
+	sh0.finished = true
+	sh1.magnet_timer = 2.5
+	sh1.magnet_target_id = 0
+	var v2_snap: PackedByteArray = w_s_host.pack_snapshot()
+
+	var w_s_cli := RaceWorld.new()
+	w_s_cli.setup_free_drive("sunny_park", 1)
+	var applied_v2: bool = w_s_cli.apply_snapshot(v2_snap)
+	var sc0: KartPhysics.KartState = w_s_cli.get_kart(0)
+	var sc1: KartPhysics.KartState = w_s_cli.get_kart(1)
+	_expect(
+		applied_v2
+		and w_s_cli.match_epoch == 7
+		and absf(sc0.lap_timer - 12.34) < 0.02
+		and absf(sc0.best_lap_time - 23.45) < 0.02
+		and absf(sc0.finish_time - 45.67) < 0.02
+		and sc1.magnet_target_id == 0,
+		"Snapshot v2 preserves match_epoch, lap_timer, best_lap_time, finish_time & magnet_target_id (R1-CC-07)",
+		"ok=%s ep=%d lap=%.2f best=%.2f fin=%.2f mag=%d" % [
+			str(applied_v2), w_s_cli.match_epoch, sc0.lap_timer, sc0.best_lap_time, sc0.finish_time, sc1.magnet_target_id
+		]
+	)
+
+	# Malformed packets MUST fail WITHOUT mutating sim_tick, karts.size(), or race_state!
+	var saved_tick: int = w_s_cli.sim_tick
+	var saved_karts: int = w_s_cli.karts.size()
+	var saved_track: String = w_s_cli.track.track_id
+
+	# (a) Zero-kart snapshot (kart_count = 0)
+	var zero_sp := StreamPeerBuffer.new()
+	zero_sp.big_endian = false
+	zero_sp.put_u16(SimConstants.SNAPSHOT_MAGIC)
+	zero_sp.put_u8(SimConstants.SNAPSHOT_VERSION)
+	zero_sp.put_u8(7)
+	zero_sp.put_u32(999)
+	zero_sp.put_u8(1)
+	zero_sp.put_u8(1)
+	zero_sp.put_u8(0)
+	zero_sp.put_u16(0)
+	zero_sp.put_u16(0)
+	zero_sp.put_u8(0)  # kart_count = 0 (INVALID)
+	zero_sp.put_u8(0)
+	zero_sp.put_u16(0)
+	zero_sp.put_u8(0)
+	var rej_zero: bool = not w_s_cli.apply_snapshot(zero_sp.data_array)
+
+	# (b) Truncated confetti tail (declares conf_count = 10 with 0 payload bytes, sim_tick = 999)
+	var trunc_conf: PackedByteArray = v2_snap.duplicate()
+	trunc_conf[4] = 0xE7  # Change sim_tick low byte to detect partial mutation
+	trunc_conf[trunc_conf.size() - 1] = 10  # conf_count = 10 without 50 bytes
+	var rej_trunc_conf: bool = not w_s_cli.apply_snapshot(trunc_conf)
+
+	# (c) Duplicate kart_id (both karts have kart_id = 0)
+	var dup_id: PackedByteArray = v2_snap.duplicate()
+	dup_id[SimConstants.SNAPSHOT_HEADER_BYTES + SimConstants.SNAPSHOT_KART_BYTES] = 0
+	var rej_dup_id: bool = not w_s_cli.apply_snapshot(dup_id)
+
+	# (d) Trailing garbage byte
+	var extra_byte: PackedByteArray = v2_snap.duplicate()
+	extra_byte.append(0xFF)
+	var rej_extra: bool = not w_s_cli.apply_snapshot(extra_byte)
+
+	_expect(
+		rej_zero and rej_trunc_conf and rej_dup_id and rej_extra
+		and w_s_cli.sim_tick == saved_tick
+		and w_s_cli.karts.size() == saved_karts
+		and w_s_cli.track.track_id == saved_track,
+		"apply_snapshot validates all bounds/IDs/length atomically without mutating state (R1-QA-04 / R1-CC-07)",
+		"zero=%s trunc=%s dup=%s extra=%s tick=%d karts=%d" % [
+			str(rej_zero), str(rej_trunc_conf), str(rej_dup_id), str(rej_extra), w_s_cli.sim_tick, w_s_cli.karts.size()
+		]
 	)

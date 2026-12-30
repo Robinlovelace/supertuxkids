@@ -14,11 +14,6 @@ MODE="release"
 PLATFORMS="all"
 SKIP_IMPORT=0
 
-DEFAULT_LOCAL_GODOT="/home/robin/.gemini/antigravity/scratch/tool-probes/godot-probe/Godot_v4.8-stable_linux.x86_64"
-DEFAULT_LOCAL_KEYSTORE="/home/robin/.gemini/antigravity/scratch/tool-probes/godot-android/debug.keystore"
-DEFAULT_LOCAL_ANDROID_SDK="/home/robin/Android/Sdk"
-DEFAULT_LOCAL_JAVA_HOME="/usr/lib/jvm/java-21-openjdk-amd64"
-
 usage() {
   cat <<'EOF'
 Usage: packaging/build_all.sh [OPTIONS]
@@ -103,17 +98,21 @@ resolve_godot() {
     fi
     return
   fi
-  if [[ -x "$DEFAULT_LOCAL_GODOT" ]]; then
-    GODOT_BIN="$DEFAULT_LOCAL_GODOT"
-    return
-  fi
   for candidate in godot4 godot Godot_v4.8-stable_linux.x86_64; do
     if command -v "$candidate" >/dev/null 2>&1; then
       GODOT_BIN="$(command -v "$candidate")"
       return
     fi
   done
-  echo "Error: Godot 4.8 binary not found. Pass --godot or set GODOT_BIN." >&2
+  for candidate_path in \
+    "$HOME/.local/bin/Godot_v4.8-stable_linux.x86_64" \
+    "$HOME/.cache/godot-bin/Godot_v4.8-stable_linux.x86_64"; do
+    if [[ -x "$candidate_path" ]]; then
+      GODOT_BIN="$candidate_path"
+      return
+    fi
+  done
+  echo "Error: Godot 4.8 binary not found in PATH or \$HOME/.local/bin. Pass --godot or set GODOT_BIN." >&2
   exit 1
 }
 
@@ -154,12 +153,27 @@ for item in "${TARGET_ARRAY[@]}"; do
   esac
 done
 
-TEMPLATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/4.8.stable"
+ORIG_XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_DATA_HOME="$ORIG_XDG_DATA_HOME"
+
+TEMPLATE_DIR="$XDG_DATA_HOME/godot/export_templates/4.8.stable"
 if [[ ! -d "$TEMPLATE_DIR" ]]; then
   echo "Error: Godot 4.8 export templates directory not found at $TEMPLATE_DIR" >&2
   echo "Download Godot_v4.8-stable_export_templates.tpz and unpack templates/ into $TEMPLATE_DIR" >&2
   exit 1
 fi
+
+# Isolate Godot editor config so build_all.sh never mutates the user's global
+# ~/.config/godot/editor_settings-4.8.tres or drops temporary keystores in dist/.
+BUILD_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/skk-build.XXXXXX")"
+cleanup() {
+  rm -rf "$BUILD_TMP_DIR"
+}
+trap cleanup EXIT
+
+ISOLATED_XDG_CONFIG_HOME="$BUILD_TMP_DIR/xdg-config"
+mkdir -p "$ISOLATED_XDG_CONFIG_HOME/godot"
+export XDG_CONFIG_HOME="$ISOLATED_XDG_CONFIG_HOME"
 
 echo "==> Godot binary: $GODOT_BIN ($("$GODOT_BIN" --version))"
 echo "==> Project dir:  $PROJECT_DIR"
@@ -183,8 +197,16 @@ ensure_android_env() {
   if [[ -z "${ANDROID_HOME:-}" ]]; then
     if [[ -n "${ANDROID_SDK_ROOT:-}" ]]; then
       export ANDROID_HOME="$ANDROID_SDK_ROOT"
-    elif [[ -d "$DEFAULT_LOCAL_ANDROID_SDK" ]]; then
-      export ANDROID_HOME="$DEFAULT_LOCAL_ANDROID_SDK"
+    else
+      for sdk_candidate in \
+        "$HOME/Android/Sdk" \
+        "$HOME/Library/Android/sdk" \
+        "/usr/local/lib/android/sdk"; do
+        if [[ -d "$sdk_candidate" ]]; then
+          export ANDROID_HOME="$sdk_candidate"
+          break
+        fi
+      done
     fi
   fi
   if [[ -z "${ANDROID_HOME:-}" || ! -d "$ANDROID_HOME" ]]; then
@@ -194,11 +216,13 @@ ensure_android_env() {
   export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
   if [[ -z "${JAVA_HOME:-}" ]]; then
-    if [[ -d "$DEFAULT_LOCAL_JAVA_HOME" ]]; then
-      export JAVA_HOME="$DEFAULT_LOCAL_JAVA_HOME"
-    elif command -v java >/dev/null 2>&1; then
+    if command -v java >/dev/null 2>&1; then
       JAVA_REAL="$(readlink -f "$(command -v java)")"
       export JAVA_HOME="$(dirname "$(dirname "$JAVA_REAL")")"
+    elif [[ -d "/usr/lib/jvm/java-21-openjdk-amd64" ]]; then
+      export JAVA_HOME="/usr/lib/jvm/java-21-openjdk-amd64"
+    elif [[ -d "/usr/lib/jvm/default-java" ]]; then
+      export JAVA_HOME="/usr/lib/jvm/default-java"
     fi
   fi
   if [[ -z "${JAVA_HOME:-}" || ! -d "$JAVA_HOME" ]]; then
@@ -206,67 +230,84 @@ ensure_android_env() {
     exit 1
   fi
 
-  # Resolve Android signing keystore cleanly without committing secrets to git.
-  local fallback_ks=""
-  if [[ -f "$DEFAULT_LOCAL_KEYSTORE" ]]; then
-    fallback_ks="$DEFAULT_LOCAL_KEYSTORE"
+  local keytool_bin=""
+  if [[ -x "$JAVA_HOME/bin/keytool" ]]; then
+    keytool_bin="$JAVA_HOME/bin/keytool"
+  elif command -v keytool >/dev/null 2>&1; then
+    keytool_bin="$(command -v keytool)"
   else
-    fallback_ks="$DIST_DIR/.ci-debug.keystore"
-    if [[ ! -f "$fallback_ks" ]]; then
-      echo "==> Generating ephemeral Android debug keystore at $fallback_ks..."
-      keytool -genkeypair -noprompt \
-        -keystore "$fallback_ks" \
-        -storepass android \
-        -alias androiddebugkey \
-        -keypass android \
+    echo "Error: keytool not found in JAVA_HOME/bin or PATH." >&2
+    exit 1
+  fi
+
+  # Resolve Android debug keystore cleanly without committing secrets or writing into dist/.
+  local debug_ks="${GODOT_ANDROID_KEYSTORE_DEBUG_PATH:-}"
+  local debug_user="${GODOT_ANDROID_KEYSTORE_DEBUG_USER:-androiddebugkey}"
+  local debug_pass="${GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD:-android}"
+
+  if [[ -z "$debug_ks" ]]; then
+    if [[ -f "$XDG_DATA_HOME/godot/debug.keystore" ]]; then
+      debug_ks="$XDG_DATA_HOME/godot/debug.keystore"
+    elif [[ -f "$HOME/.android/debug.keystore" ]]; then
+      debug_ks="$HOME/.android/debug.keystore"
+    else
+      debug_ks="$BUILD_TMP_DIR/ephemeral-debug.keystore"
+      echo "==> Generating ephemeral Android debug keystore in temporary build directory..."
+      "$keytool_bin" -genkeypair -noprompt \
+        -keystore "$debug_ks" \
+        -storepass "$debug_pass" \
+        -alias "$debug_user" \
+        -keypass "$debug_pass" \
         -keyalg RSA \
         -keysize 2048 \
         -validity 10000 \
         -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
     fi
+  elif [[ ! -f "$debug_ks" ]]; then
+    echo "Error: GODOT_ANDROID_KEYSTORE_DEBUG_PATH does not exist: $debug_ks" >&2
+    exit 1
   fi
 
-  export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="${GODOT_ANDROID_KEYSTORE_DEBUG_PATH:-$fallback_ks}"
-  export GODOT_ANDROID_KEYSTORE_DEBUG_USER="${GODOT_ANDROID_KEYSTORE_DEBUG_USER:-androiddebugkey}"
-  export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="${GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD:-android}"
+  export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$debug_ks"
+  export GODOT_ANDROID_KEYSTORE_DEBUG_USER="$debug_user"
+  export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="$debug_pass"
 
-  export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:-$GODOT_ANDROID_KEYSTORE_DEBUG_PATH}"
-  export GODOT_ANDROID_KEYSTORE_RELEASE_USER="${GODOT_ANDROID_KEYSTORE_RELEASE_USER:-$GODOT_ANDROID_KEYSTORE_DEBUG_USER}"
-  export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="${GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD:-$GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD}"
+  # Resolve Android release keystore. When a custom release keystore is given, require explicit
+  # matching alias and password rather than falling back to debug credentials.
+  if [[ -n "${GODOT_ANDROID_KEYSTORE_RELEASE_PATH:-}" ]]; then
+    if [[ ! -f "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH" ]]; then
+      echo "Error: GODOT_ANDROID_KEYSTORE_RELEASE_PATH does not exist: $GODOT_ANDROID_KEYSTORE_RELEASE_PATH" >&2
+      exit 1
+    fi
+    if [[ -z "${GODOT_ANDROID_KEYSTORE_RELEASE_USER:-}" || -z "${GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD:-}" ]]; then
+      echo "Error: GODOT_ANDROID_KEYSTORE_RELEASE_USER and GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD must be set when GODOT_ANDROID_KEYSTORE_RELEASE_PATH is set." >&2
+      exit 1
+    fi
+  else
+    export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$GODOT_ANDROID_KEYSTORE_DEBUG_PATH"
+    export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$GODOT_ANDROID_KEYSTORE_DEBUG_USER"
+    export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD"
+  fi
 
-  # Ensure Godot editor_settings-4.8.tres points to valid Android SDK, JDK, and debug keystore
-  # (essential on fresh CI runners where editor settings do not yet exist).
-  local cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/godot"
-  local cfg_file="$cfg_dir/editor_settings-4.8.tres"
-  mkdir -p "$cfg_dir"
+  # Write isolated editor_settings-4.8.tres under $ISOLATED_XDG_CONFIG_HOME so the user's
+  # global ~/.config/godot/editor_settings-4.8.tres is never modified.
+  local cfg_file="$ISOLATED_XDG_CONFIG_HOME/godot/editor_settings-4.8.tres"
   python3 - "$cfg_file" "$ANDROID_HOME" "$JAVA_HOME" "$GODOT_ANDROID_KEYSTORE_DEBUG_PATH" "$GODOT_ANDROID_KEYSTORE_DEBUG_USER" "$GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD" <<'PY'
-import os, re, sys
+import json, sys
 
 cfg_file, sdk, jdk, ks_path, ks_user, ks_pass = sys.argv[1:7]
-updates = {
-    "export/android/android_sdk_path": f'"{sdk}"',
-    "export/android/java_sdk_path": f'"{jdk}"',
-    "export/android/debug_keystore": f'"{ks_path}"',
-    "export/android/debug_keystore_user": f'"{ks_user}"',
-    "export/android/debug_keystore_pass": f'"{ks_pass}"',
-}
-
-if os.path.exists(cfg_file):
-    text = open(cfg_file, "r", encoding="utf-8").read()
-else:
-    text = '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
-
-for key, val in updates.items():
-    pat = re.compile(rf"^{re.escape(key)}\s*=.*$", re.MULTILINE)
-    if pat.search(text):
-        text = pat.sub(f"{key} = {val}", text)
-    else:
-        if not text.endswith("\n"):
-            text += "\n"
-        text += f"{key} = {val}\n"
-
+lines = [
+    '[gd_resource type="EditorSettings" format=3]',
+    "",
+    "[resource]",
+    f"export/android/android_sdk_path = {json.dumps(sdk)}",
+    f"export/android/java_sdk_path = {json.dumps(jdk)}",
+    f"export/android/debug_keystore = {json.dumps(ks_path)}",
+    f"export/android/debug_keystore_user = {json.dumps(ks_user)}",
+    f"export/android/debug_keystore_pass = {json.dumps(ks_pass)}",
+]
 with open(cfg_file, "w", encoding="utf-8") as f:
-    f.write(text)
+    f.write("\n".join(lines) + "\n")
 PY
 }
 
@@ -286,7 +327,7 @@ build_linux() {
   rm -rf "$stage_root"
   mkdir -p "$bundle_dir"
   cp "$bin_path" "$bundle_dir/superkidskarts.x86_64"
-  cp "$SCRIPT_DIR/99-edgetx-t12.rules" "$bundle_dir/99-edgetx-t12.rules"
+  cp "$SCRIPT_DIR/70-edgetx-t12.rules" "$bundle_dir/70-edgetx-t12.rules"
   cp "$SCRIPT_DIR/superkidskarts.desktop" "$bundle_dir/superkidskarts.desktop"
   if [[ -f "$SCRIPT_DIR/README.md" ]]; then
     cp "$SCRIPT_DIR/README.md" "$bundle_dir/README.md"

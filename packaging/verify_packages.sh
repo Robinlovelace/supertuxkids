@@ -9,9 +9,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 DIST_DIR="$REPO_ROOT/dist"
 PLATFORMS="all"
-RUN_SMOKE_FLAG=0
-
-DEFAULT_LOCAL_ANDROID_SDK="/home/robin/Android/Sdk"
+RUN_SMOKE_FLAG=1
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -24,7 +22,8 @@ Options:
   --platform <target>   Target to verify: linux, windows, macos, android, or all
                         (default: all; comma-separated values also accepted)
   --dist-dir <dir>      Directory containing exported artifacts (default: <repo>/dist)
-  --smoke-test          Pass -- --smoke-test to the exported Linux binary in addition to --headless --quit
+  --smoke-test          Run --headless -- --smoke-test on the exported Linux binary (enabled by default)
+  --skip-smoke-test     Skip --headless -- --smoke-test on the exported Linux binary
   -h, --help            Show this help text
 EOF
 }
@@ -43,6 +42,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --smoke-test)
       RUN_SMOKE_FLAG=1
+      shift
+      ;;
+    --skip-smoke-test)
+      RUN_SMOKE_FLAG=0
       shift
       ;;
     -h|--help)
@@ -94,8 +97,19 @@ fail() {
 
 find_android_tool() {
   local tool_name="$1"
-  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$DEFAULT_LOCAL_ANDROID_SDK}}"
-  if [[ -d "$sdk/build-tools" ]]; then
+  local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [[ -z "$sdk" ]]; then
+    for sdk_candidate in \
+      "$HOME/Android/Sdk" \
+      "$HOME/Library/Android/sdk" \
+      "/usr/local/lib/android/sdk"; do
+      if [[ -d "$sdk_candidate" ]]; then
+        sdk="$sdk_candidate"
+        break
+      fi
+    done
+  fi
+  if [[ -n "$sdk" && -d "$sdk/build-tools" ]]; then
     local latest
     latest="$(ls -1 "$sdk/build-tools" | sort -V | tail -n 1)"
     if [[ -n "$latest" && -x "$sdk/build-tools/$latest/$tool_name" ]]; then
@@ -162,7 +176,7 @@ PY
     local tar_list
     if tar_list="$(tar -tzf "$tar_path")"; then
       pass "Linux tarball integrity verified ($tar_path)"
-      for expected in "superkidskarts.x86_64" "99-edgetx-t12.rules" "superkidskarts.desktop" "README.md"; do
+      for expected in "superkidskarts.x86_64" "70-edgetx-t12.rules" "superkidskarts.desktop" "README.md"; do
         if grep -q "$expected" <<< "$tar_list"; then
           pass "Linux tarball contains $expected"
         else
@@ -176,18 +190,33 @@ PY
     fail "Linux tarball missing: $tar_path"
   fi
 
-  # Validate udev rule and .desktop file
-  local udev_file="$SCRIPT_DIR/99-edgetx-t12.rules"
+  # Validate udev rule (numbered 70- so TAG+="uaccess" runs before 73-seat-late.rules) and .desktop file
+  local udev_file="$SCRIPT_DIR/70-edgetx-t12.rules"
+  local legacy_udev_file="$SCRIPT_DIR/99-edgetx-t12.rules"
   local desktop_file="$SCRIPT_DIR/superkidskarts.desktop"
+  if [[ -e "$legacy_udev_file" ]]; then
+    fail "Legacy udev rule still present (must be replaced by 70-edgetx-t12.rules): $legacy_udev_file"
+  fi
   if [[ -f "$udev_file" ]]; then
     local udev_ok=1
-    for vidpid in "0483" "5710" "1209" "4f54" "5720" "4f55" "uaccess"; do
-      if ! grep -q "$vidpid" "$udev_file"; then
-        fail "udev rule missing token: $vidpid"
+    for token in "0483" "5710" "1209" "4f54" "5720" "4f55" "uaccess" "ID_INPUT_JOYSTICK" "event*|js*"; do
+      if ! grep -Fq "$token" "$udev_file"; then
+        fail "udev rule missing token: $token"
         udev_ok=0
       fi
     done
-    [[ "$udev_ok" -eq 1 ]] && pass "udev rule covers all 4 EdgeTX/OpenTX VID:PIDs with uaccess"
+    if grep -Fq 'GROUP="plugdev"' "$udev_file"; then
+      fail "udev rule must not require distro-specific GROUP=\"plugdev\""
+      udev_ok=0
+    fi
+    [[ "$udev_ok" -eq 1 ]] && pass "70-edgetx-t12.rules covers all 4 EdgeTX/OpenTX VID:PIDs with uaccess and ID_INPUT_JOYSTICK"
+    if command -v udevadm >/dev/null 2>&1 && udevadm verify --help >/dev/null 2>&1; then
+      if udevadm verify "$udev_file" >/dev/null 2>&1; then
+        pass "udevadm verify passed for 70-edgetx-t12.rules"
+      else
+        fail "udevadm verify failed for $udev_file"
+      fi
+    fi
   else
     fail "udev rule file missing: $udev_file"
   fi
@@ -200,7 +229,7 @@ PY
     fi
   fi
 
-  # Execute exported Linux binary headless
+  # Execute exported Linux binary headless (--quit and --smoke-test)
   if timeout 20s "$bin_path" --headless --quit >/dev/null 2>&1; then
     pass "Exported Linux binary launched cleanly (--headless --quit)"
   else
@@ -208,10 +237,18 @@ PY
   fi
 
   if [[ "$RUN_SMOKE_FLAG" -eq 1 ]]; then
-    if timeout 30s "$bin_path" --headless -- --smoke-test >/dev/null 2>&1; then
-      pass "Exported Linux binary passed --headless -- --smoke-test"
+    local smoke_out=""
+    local smoke_rc=0
+    smoke_out="$(timeout 45s "$bin_path" --headless -- --smoke-test 2>&1)" || smoke_rc=$?
+    if [[ "$smoke_rc" -eq 0 ]] && grep -q "SMOKE_TEST_OK" <<< "$smoke_out"; then
+      local smoke_line
+      smoke_line="$(grep -m 1 "SMOKE_TEST_OK" <<< "$smoke_out")"
+      pass "Exported Linux binary passed --headless -- --smoke-test ($smoke_line)"
     else
-      fail "Exported Linux binary failed --headless -- --smoke-test"
+      fail "Exported Linux binary failed --headless -- --smoke-test (rc=$smoke_rc, expected SMOKE_TEST_OK)"
+      if [[ -n "$smoke_out" ]]; then
+        tail -n 20 <<< "$smoke_out" >&2
+      fi
     fi
   fi
 }
