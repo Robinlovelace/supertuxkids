@@ -629,7 +629,7 @@ func _compute_total_progress(k: KartPhysics.KartState) -> float:
 		else:
 			seg_frac = 0.0
 
-	return float(k.lap - 1) + (float(cleared) + seg_frac) / float(total_cps)
+	return float(k.lap - 1) + prev_p + seg_frac * span
 
 
 func _update_standings() -> void:

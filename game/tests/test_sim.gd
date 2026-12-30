@@ -25,6 +25,7 @@ func _init() -> void:
 	_test_countdown_family_catchup_and_events()
 	_test_lan_snapshot_roundtrip()
 	_test_round1_sim_regressions()
+	_test_round2_sim_regressions()
 
 	var elapsed_ms: float = float(Time.get_ticks_usec() - start_usec) / 1000.0
 	print("\n=== Summary: %d passed, %d failed (%.1f ms) ===" % [passed, failed, elapsed_ms])
@@ -1131,4 +1132,99 @@ func _test_round1_sim_regressions() -> void:
 		"zero=%s trunc=%s dup=%s extra=%s tick=%d karts=%d" % [
 			str(rej_zero), str(rej_trunc_conf), str(rej_dup_id), str(rej_extra), w_s_cli.sim_tick, w_s_cli.karts.size()
 		]
+	)
+
+
+func _test_round2_sim_regressions() -> void:
+	print("\n[14] Round 2 Regressions: True Spline-Span Progress Weighting (R2-CC-10)")
+
+	var w_f8 := RaceWorld.new()
+	w_f8.setup_quick_race("backyard_figure8", 1, 1, 3, false)
+	var k_h: KartPhysics.KartState = w_f8.get_kart(0)
+	var k_ai: KartPhysics.KartState = w_f8.get_kart(1)
+	var ai_drv: AIDriver = w_f8.get_ai_driver(1)
+	var f8_len: float = w_f8.track.total_length
+
+	# Figure-8 checkpoints sit at [0.24, 0.36, 0.48, 0.72, 0.84, 0.0]:
+	#   Long crossover segment (CP=3): prev_p=0.48, span=0.24
+	#   Short apex segment (CP=4):     prev_p=0.72, span=0.12
+	#   Final segment (CP=5):          prev_p=0.84, span=0.16
+	k_h.lap = 1
+	k_h.checkpoints_cleared = 3
+	k_h.track_progress = 0.50
+	var p_cross_a: float = w_f8._compute_total_progress(k_h)
+	k_h.track_progress = 0.70
+	var p_cross_b: float = w_f8._compute_total_progress(k_h)
+	var cross_gap_m: float = (p_cross_b - p_cross_a) * f8_len
+	var expected_cross_gap_m: float = 0.20 * f8_len
+
+	k_h.checkpoints_cleared = 4
+	k_h.track_progress = 0.74
+	var p_apex_a: float = w_f8._compute_total_progress(k_h)
+	k_h.track_progress = 0.82
+	var p_apex_b: float = w_f8._compute_total_progress(k_h)
+	var apex_gap_m: float = (p_apex_b - p_apex_a) * f8_len
+	var expected_apex_gap_m: float = 0.08 * f8_len
+
+	k_h.checkpoints_cleared = 5
+	k_h.track_progress = 0.92
+	var p_final: float = w_f8._compute_total_progress(k_h)
+
+	_expect(
+		absf(p_cross_a - 0.50) < 0.001
+		and absf(p_cross_b - 0.70) < 0.001
+		and absf(cross_gap_m - expected_cross_gap_m) < 0.05
+		and absf(p_apex_a - 0.74) < 0.001
+		and absf(p_apex_b - 0.82) < 0.001
+		and absf(apex_gap_m - expected_apex_gap_m) < 0.05
+		and absf(p_final - 0.92) < 0.001,
+		"Figure-8 _compute_total_progress() weights unequal CP segments by true spline span (R2-CC-10)",
+		"cross=(%.4f,%.4f gap=%.2f/%.2fm) apex=(%.4f,%.4f gap=%.2f/%.2fm) final=%.4f" % [
+			p_cross_a, p_cross_b, cross_gap_m, expected_cross_gap_m,
+			p_apex_a, p_apex_b, apex_gap_m, expected_apex_gap_m, p_final
+		]
+	)
+
+	# Verify AI rubber-banding sees accurate 15 m gap on Figure-8's long crossover segment
+	var delta_15m: float = 15.0 / f8_len
+	k_h.lap = 1
+	k_h.checkpoints_cleared = 3
+	k_h.track_progress = 0.50
+	k_h.total_race_progress = w_f8._compute_total_progress(k_h)
+	k_ai.lap = 1
+	k_ai.checkpoints_cleared = 3
+	k_ai.track_progress = 0.50 + delta_15m
+	k_ai.total_race_progress = w_f8._compute_total_progress(k_ai)
+	var rb_cross_15m: float = ai_drv.compute_rubberband_scale(k_ai, w_f8.karts, w_f8.track)
+	_expect(
+		absf(rb_cross_15m - SimConstants.AI_RUBBERBAND_MIN) < 0.005,
+		"Figure-8 AI rubber-banding reaches exact 0.80 at 15 m lead on long crossover segment",
+		"rb=%.4f lead_m=%.2f" % [rb_cross_15m, (k_ai.total_race_progress - k_h.total_race_progress) * f8_len]
+	)
+
+	# Verify strict monotonicity across a complete Figure-8 lap (Lap 1 -> Lap 2) with zero drops
+	var cp_bounds: Array[float] = [0.24, 0.36, 0.48, 0.72, 0.84, 1.00]
+	var prev_prog: float = -1.0
+	var monotonic_drops: int = 0
+	for seg_idx: int in range(cp_bounds.size()):
+		var seg_start: float = 0.0 if seg_idx == 0 else cp_bounds[seg_idx - 1]
+		var seg_end: float = cp_bounds[seg_idx]
+		for step_i: int in range(10):
+			k_h.lap = 1
+			k_h.checkpoints_cleared = seg_idx
+			k_h.track_progress = lerpf(seg_start, seg_end - 0.002, float(step_i) / 9.0)
+			var cur_prog: float = w_f8._compute_total_progress(k_h)
+			if cur_prog < prev_prog - 0.00001:
+				monotonic_drops += 1
+			prev_prog = cur_prog
+	k_h.lap = 2
+	k_h.checkpoints_cleared = 0
+	k_h.track_progress = 0.005
+	var lap2_prog: float = w_f8._compute_total_progress(k_h)
+	if lap2_prog <= prev_prog:
+		monotonic_drops += 1
+	_expect(
+		monotonic_drops == 0 and lap2_prog > 1.0,
+		"Figure-8 spline-weighted progress is strictly monotonic across all 6 segments and Lap 2 crossing",
+		"drops=%d prev=%.4f lap2=%.4f" % [monotonic_drops, prev_prog, lap2_prog]
 	)

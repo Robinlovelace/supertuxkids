@@ -30,6 +30,9 @@ enum Step {
 const DEFAULT_HANDS_OFF_DURATION: float = 0.5
 const DEFAULT_ASSIGN_HOLD_DURATION: float = 0.35
 const ASSIGN_MOVE_THRESHOLD: float = 0.45
+const RATCHET_HIGH_BASE_THRESHOLD: float = 0.80
+const RATCHET_POLE_AWAY_GAIN: float = 0.15
+const RATCHET_POLE_MIN_DIST: float = 1.25
 const MIN_STIR_SPAN_READY: float = 1.0
 const TARGET_STIR_SPAN: float = 1.5
 const RATCHET_REST_FRACTION: float = 0.22
@@ -256,23 +259,71 @@ func _update_stir_circles(dt: float) -> void:
 		status_text = "Stir both sticks in big circles to reach every corner (%d%%)" % int(round(progress * 100.0))
 
 
-func _update_assign_throttle(dt: float) -> void:
-	_expand_bounds_from_active()
+func _find_dominant_assign_axis(exclude_axis: int, allow_ratchet_pole_nudge: bool) -> Dictionary:
 	var best_idx: int = -1
-	var best_abs: float = 0.0
-	var best_delta: float = 0.0
+	var best_gain: float = 0.0
+	var best_sign: float = 0.0
 
 	for i: int in range(axis_count):
-		var base_val: float = step_baseline[i] if i < step_baseline.size() else rest_values[i]
-		var delta: float = active_axes[i] - base_val
-		var a: float = absf(delta)
-		if a > best_abs:
-			best_abs = a
-			best_idx = i
-			best_delta = delta
+		if i == exclude_axis:
+			continue
+		var rest_val: float = rest_values[i] if i < rest_values.size() else 0.0
+		var base_val: float = step_baseline[i] if i < step_baseline.size() else rest_val
+		var cur_val: float = active_axes[i]
 
-	if best_idx >= 0 and best_abs >= ASSIGN_MOVE_THRESHOLD:
-		var dir_sign: float = signf(best_delta)
+		var val_from_rest: float = cur_val - rest_val
+		var base_from_rest: float = base_val - rest_val
+		var val_dist: float = absf(val_from_rest)
+		var base_dist: float = absf(base_from_rest)
+
+		# Reset baseline to rest if the axis crossed through Step 0 rest to the opposite side,
+		# and ratchet baseline toward rest whenever a deflected stick is released/lowered.
+		# This guarantees releasing a stick back to centre NEVER registers as an inverted move!
+		if val_from_rest * base_from_rest < 0.0:
+			if i < step_baseline.size():
+				step_baseline[i] = rest_val
+			base_from_rest = 0.0
+			base_dist = 0.0
+		elif val_dist < base_dist:
+			if i < step_baseline.size():
+				step_baseline[i] = cur_val
+			base_from_rest = val_from_rest
+			base_dist = val_dist
+
+		if val_dist < ASSIGN_MOVE_THRESHOLD:
+			continue
+
+		var away_gain: float = val_dist - base_dist
+		var required_gain: float = ASSIGN_MOVE_THRESHOLD
+		if (
+			allow_ratchet_pole_nudge
+			and i < axis_rest_extreme_flags.size()
+			and axis_rest_extreme_flags[i]
+			and base_dist >= RATCHET_HIGH_BASE_THRESHOLD
+			and val_dist >= RATCHET_POLE_MIN_DIST
+		):
+			# Ratcheted throttle left partially high after Step 1 has limited headroom to the opposite pole
+			required_gain = RATCHET_POLE_AWAY_GAIN
+
+		if away_gain >= required_gain and away_gain > best_gain:
+			best_gain = away_gain
+			best_idx = i
+			best_sign = signf(val_from_rest)
+
+	return {
+		"axis": best_idx,
+		"gain": best_gain,
+		"sign": best_sign,
+	}
+
+
+func _update_assign_throttle(dt: float) -> void:
+	_expand_bounds_from_active()
+	var dom: Dictionary = _find_dominant_assign_axis(-1, true)
+	var best_idx: int = int(dom["axis"])
+	var dir_sign: float = float(dom["sign"])
+
+	if best_idx >= 0 and dir_sign != 0.0:
 		if best_idx == _candidate_axis and dir_sign == _candidate_sign:
 			_assign_hold += dt
 		else:
@@ -302,23 +353,11 @@ func _update_assign_throttle(dt: float) -> void:
 
 func _update_assign_steer(dt: float) -> void:
 	_expand_bounds_from_active()
-	var best_idx: int = -1
-	var best_abs: float = 0.0
-	var best_delta: float = 0.0
+	var dom: Dictionary = _find_dominant_assign_axis(detected_throttle_axis, false)
+	var best_idx: int = int(dom["axis"])
+	var dir_sign: float = float(dom["sign"])
 
-	for i: int in range(axis_count):
-		if i == detected_throttle_axis:
-			continue
-		var base_val: float = step_baseline[i] if i < step_baseline.size() else rest_values[i]
-		var delta: float = active_axes[i] - base_val
-		var a: float = absf(delta)
-		if a > best_abs:
-			best_abs = a
-			best_idx = i
-			best_delta = delta
-
-	if best_idx >= 0 and best_abs >= ASSIGN_MOVE_THRESHOLD:
-		var dir_sign: float = signf(best_delta)
+	if best_idx >= 0 and dir_sign != 0.0:
 		if best_idx == _candidate_axis and dir_sign == _candidate_sign:
 			_assign_hold += dt
 		else:

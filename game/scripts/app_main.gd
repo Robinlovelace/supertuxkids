@@ -88,19 +88,6 @@ var _lan_ui_refresh_accum: float = 0.0
 var _lan_results_keepalive_accum: float = 0.0
 var _subsystems_initialized: bool = false
 
-# Client-side LAN SFX diff tracker (used when snapshots do not emit world.events)
-var _lan_client_sfx_init: bool = false
-var _lan_prev_race_state: int = -1
-var _lan_prev_cd_digit: int = 0
-var _lan_prev_lap: int = 1
-var _lan_prev_cps: int = 0
-var _lan_prev_held_pu: int = 0
-var _lan_prev_turbo: float = 0.0
-var _lan_prev_bubble: float = 0.0
-var _lan_prev_confetti: float = 0.0
-var _lan_prev_magnet: float = 0.0
-var _lan_prev_boost: float = 0.0
-
 # CLI modes
 var _smoke_test_active: bool = false
 var _smoke_frames_done: int = 0
@@ -213,18 +200,7 @@ func _physics_process(delta: float) -> void:
 			_step_playing_lan(dt)
 		AppState.PAUSED:
 			if _resume_play_state == AppState.PLAYING_LAN:
-				if lan_multiplayer.role == LanMultiplayer.Role.CLIENT:
-					var neutral := T12Input.ControlFrame.new()
-					lan_multiplayer.send_control_frame(neutral, dt)
-					lan_multiplayer.poll(dt, world)
-					if world.race_state == SimConstants.RaceState.FINISHED:
-						sound_synth.stop_motor()
-						hud_overlay.reset_touch_state()
-						hud_overlay.visible = false
-						state = AppState.RESULTS
-						menu_ui.show_screen("results", _build_race_results_context())
-				else:
-					lan_multiplayer.poll(dt)
+				_step_paused_lan_keepalive(dt, true)
 		AppState.RESULTS:
 			if _resume_play_state == AppState.PLAYING_LAN:
 				lan_multiplayer.poll(dt)
@@ -627,6 +603,8 @@ func pause_game() -> void:
 func resume_game() -> void:
 	if state != AppState.PAUSED:
 		return
+	if _resume_play_state == AppState.PLAYING_LAN and lan_multiplayer.role == LanMultiplayer.Role.CLIENT:
+		world.drain_events()
 	menu_ui.hide_all()
 	hud_overlay.reset_touch_state()
 	hud_overlay.visible = true
@@ -823,6 +801,9 @@ func _step_attract_mode(dt: float) -> void:
 
 
 func _step_calibration(dt: float) -> void:
+	if _calibration_return_state == AppState.PAUSED and _resume_play_state == AppState.PLAYING_LAN:
+		_step_paused_lan_keepalive(dt, false)
+
 	var devices: Array[Dictionary] = t12_input.refresh_devices()
 	if _selected_cal_device_id >= 0:
 		var still_connected: bool = false
@@ -954,9 +935,7 @@ func _step_playing_lan(dt: float) -> void:
 			_ensure_track_built(world.track, true)
 			camera_rig.set_track(world.track)
 			camera_rig.snap_to_target(world.karts, maxi(lan_multiplayer.local_kart_id, 0))
-		var had_events: bool = not world.peek_events().is_empty()
 		_consume_all_audio_events(false)
-		_sync_or_synthesize_lan_client_sfx(not had_events)
 	else:
 		# Fallback if disconnected mid-race
 		open_lan_lobby()
@@ -973,6 +952,22 @@ func _step_playing_lan(dt: float) -> void:
 		menu_ui.show_screen("results", _build_race_results_context())
 
 
+func _step_paused_lan_keepalive(dt: float, allow_results_transition: bool) -> void:
+	if lan_multiplayer.role == LanMultiplayer.Role.CLIENT:
+		var neutral := T12Input.ControlFrame.new()
+		lan_multiplayer.send_control_frame(neutral, dt)
+		lan_multiplayer.poll(dt, world)
+		world.drain_events()
+		if allow_results_transition and world.race_state == SimConstants.RaceState.FINISHED:
+			sound_synth.stop_motor()
+			hud_overlay.reset_touch_state()
+			hud_overlay.visible = false
+			state = AppState.RESULTS
+			menu_ui.show_screen("results", _build_race_results_context())
+	elif lan_multiplayer.role == LanMultiplayer.Role.HOST:
+		lan_multiplayer.poll(dt)
+
+
 # ==============================================================================
 # RENDERING, HUD & AUDIO SYNCHRONISATION
 # ==============================================================================
@@ -982,7 +977,12 @@ func sync_visuals_and_audio(delta: float) -> void:
 		return
 
 	var primary_idx: int = 0
-	if state == AppState.PLAYING_LAN and lan_multiplayer.role == LanMultiplayer.Role.CLIENT and lan_multiplayer.local_kart_id >= 0:
+	var in_lan_view: bool = (
+		state == AppState.PLAYING_LAN
+		or (state == AppState.PAUSED and _resume_play_state == AppState.PLAYING_LAN)
+		or (state == AppState.CALIBRATION and _calibration_return_state == AppState.PAUSED and _resume_play_state == AppState.PLAYING_LAN)
+	)
+	if in_lan_view and lan_multiplayer.role == LanMultiplayer.Role.CLIENT and lan_multiplayer.local_kart_id >= 0:
 		primary_idx = lan_multiplayer.local_kart_id
 
 	camera_rig.update_camera(delta, world.karts, primary_idx)
@@ -1304,14 +1304,19 @@ func _on_hud_touch_pause_pressed() -> void:
 
 
 func _on_joypad_connected(device_id: int, _device_name: String, _is_rc_tx: bool) -> void:
-	if is_playing_state():
+	var in_gameplay_session: bool = is_playing_state() or state == AppState.PAUSED
+	if in_gameplay_session:
+		var session_state: AppState = state if is_playing_state() else _resume_play_state
 		var local_humans: int = _count_local_human_karts()
-		if state == AppState.PLAYING_LESSON or state == AppState.PLAYING_LAN or local_humans <= 1:
+		if session_state == AppState.PLAYING_LESSON or session_state == AppState.PLAYING_LAN or local_humans <= 1:
+			var bound: bool = false
 			if t12_input.has_method("try_hotplug_bind_primary"):
-				t12_input.call("try_hotplug_bind_primary", device_id)
-			else:
+				bound = bool(t12_input.call("try_hotplug_bind_primary", device_id))
+			if not bound:
 				_fallback_hotplug_bind_primary(device_id)
-	else:
+		else:
+			_hotplug_bind_multiplayer_slot(device_id, local_humans)
+	elif state == AppState.TITLE or state == AppState.LESSON_PICKER or state == AppState.PARENT_CORNER:
 		t12_input.auto_assign_slots(1, is_touch_mode_active())
 	_refresh_title_controller_status()
 	_refresh_race_setup_controller_note()
@@ -1337,11 +1342,37 @@ func _count_local_human_karts() -> int:
 	return maxi(cnt, 1)
 
 
+static func _is_hid_slot_preset(p_preset: int) -> bool:
+	return (
+		p_preset == T12Input.Preset.T12_TWIN_STICK
+		or p_preset == T12Input.Preset.T12_SINGLE_STICK
+		or p_preset == T12Input.Preset.STANDARD_GAMEPAD
+	)
+
+
+func _is_device_assigned_to_any_slot(device_id: int) -> bool:
+	if device_id < 0 or t12_input == null:
+		return false
+	for i: int in range(T12Input.MAX_LOCAL_PLAYERS):
+		var s: T12Input.PlayerSlot = t12_input.get_slot(i)
+		if s != null and _is_hid_slot_preset(s.preset) and s.device_id == device_id:
+			return true
+	return false
+
+
 func _fallback_hotplug_bind_primary(device_id: int) -> void:
+	if device_id < 0 or _is_device_assigned_to_any_slot(device_id):
+		return
 	var slot0: T12Input.PlayerSlot = t12_input.get_slot(0)
 	if slot0 == null:
 		return
-	if slot0.preset != T12Input.Preset.KEYBOARD_P1 and slot0.preset != T12Input.Preset.TOUCH_TWIN_STICK and slot0.preset != T12Input.Preset.NONE:
+	var slot0_open: bool = (
+		slot0.preset == T12Input.Preset.KEYBOARD_P1
+		or slot0.preset == T12Input.Preset.TOUCH_TWIN_STICK
+		or slot0.preset == T12Input.Preset.NONE
+		or (_is_hid_slot_preset(slot0.preset) and slot0.device_id < 0)
+	)
+	if not slot0_open:
 		return
 	var devices: Array[Dictionary] = t12_input.refresh_devices()
 	for d: Dictionary in devices:
@@ -1349,9 +1380,52 @@ func _fallback_hotplug_bind_primary(device_id: int) -> void:
 			var dname: String = String(d.get("name", "Controller"))
 			var dguid: String = String(d.get("guid", ""))
 			var saved: T12Input.T12Profile = t12_input.find_profile(dname, dguid)
-			var chosen_preset: int = saved.preset if saved != null else int(d.get("preset_suggested", T12Input.Preset.STANDARD_GAMEPAD))
-			t12_input.assign_slot(0, chosen_preset, device_id, saved)
+			var chosen_preset: int = int(d.get("preset_suggested", T12Input.Preset.STANDARD_GAMEPAD))
+			if saved != null and _is_hid_slot_preset(saved.preset):
+				chosen_preset = saved.preset
+			t12_input.assign_slot(0, chosen_preset, device_id, saved, false)
 			return
+
+
+func _hotplug_bind_multiplayer_slot(device_id: int, local_humans: int) -> bool:
+	if device_id < 0 or t12_input == null:
+		return false
+	if _is_device_assigned_to_any_slot(device_id):
+		return true
+	var devices: Array[Dictionary] = t12_input.refresh_devices()
+	var dev_info: Dictionary = {}
+	for d: Dictionary in devices:
+		if int(d.get("id", -1)) == device_id:
+			dev_info = d
+			break
+	if dev_info.is_empty():
+		return false
+
+	var max_slots: int = clampi(local_humans, 1, T12Input.MAX_LOCAL_PLAYERS)
+	var target_idx: int = -1
+	# Priority 1: re-fill a disconnected HID slot among active local players
+	for i: int in range(max_slots):
+		var s: T12Input.PlayerSlot = t12_input.get_slot(i)
+		if s != null and _is_hid_slot_preset(s.preset) and s.device_id < 0:
+			target_idx = i
+			break
+	# Priority 2: bind into an unassigned (Preset.NONE) local human slot without touching P1-P4
+	if target_idx < 0:
+		for i: int in range(max_slots):
+			var s: T12Input.PlayerSlot = t12_input.get_slot(i)
+			if s != null and s.preset == T12Input.Preset.NONE:
+				target_idx = i
+				break
+	if target_idx < 0:
+		return false
+
+	var dname: String = String(dev_info.get("name", "Controller"))
+	var dguid: String = String(dev_info.get("guid", ""))
+	var saved: T12Input.T12Profile = t12_input.find_profile(dname, dguid)
+	var chosen_preset: int = int(dev_info.get("preset_suggested", T12Input.Preset.STANDARD_GAMEPAD))
+	if saved != null and _is_hid_slot_preset(saved.preset):
+		chosen_preset = saved.preset
+	return t12_input.assign_slot(target_idx, chosen_preset, device_id, saved, false)
 
 
 func _refresh_race_setup_controller_note() -> void:
@@ -1439,7 +1513,6 @@ func _on_lan_match_started(config: Dictionary) -> void:
 	state = AppState.PLAYING_LAN
 	_resume_play_state = AppState.PLAYING_LAN
 	_lan_results_keepalive_accum = 0.0
-	_lan_client_sfx_init = false
 	sync_visuals_and_audio(0.0)
 
 
@@ -1447,6 +1520,7 @@ func _on_lan_disconnected(reason: String) -> void:
 	var in_lan_session: bool = (
 		state == AppState.PLAYING_LAN
 		or ((state == AppState.PAUSED or state == AppState.RESULTS) and _resume_play_state == AppState.PLAYING_LAN)
+		or (state == AppState.CALIBRATION and _calibration_return_state == AppState.PAUSED and _resume_play_state == AppState.PLAYING_LAN)
 	)
 	if in_lan_session:
 		sound_synth.stop_motor()
@@ -1456,65 +1530,6 @@ func _on_lan_disconnected(reason: String) -> void:
 	var lobby: Dictionary = lan_multiplayer.get_lobby_state()
 	lobby["status_text"] = "Disconnected: %s" % reason
 	menu_ui.update_lan_lobby(lobby)
-
-
-func _sync_or_synthesize_lan_client_sfx(should_play: bool) -> void:
-	var local_idx: int = maxi(lan_multiplayer.local_kart_id, 0)
-	var pk: KartPhysics.KartState = world.get_kart(local_idx)
-	if pk == null:
-		return
-	var cur_state: int = int(world.race_state)
-	var cur_cd: int = clampi(int(ceil(world.countdown_timer)), 1, 3) if world.race_state == SimConstants.RaceState.COUNTDOWN else 0
-	var cur_held: int = int(pk.held_powerup)
-
-	if not _lan_client_sfx_init:
-		_lan_client_sfx_init = true
-		_lan_prev_race_state = cur_state
-		_lan_prev_cd_digit = cur_cd
-		_lan_prev_lap = pk.lap
-		_lan_prev_cps = pk.checkpoints_cleared
-		_lan_prev_held_pu = cur_held
-		_lan_prev_turbo = pk.turbo_timer
-		_lan_prev_bubble = pk.bubble_timer
-		_lan_prev_confetti = pk.confetti_slow_timer
-		_lan_prev_magnet = pk.magnet_timer
-		_lan_prev_boost = pk.boost_pad_timer
-		return
-
-	if should_play:
-		if cur_state == int(SimConstants.RaceState.COUNTDOWN) and cur_cd != _lan_prev_cd_digit and cur_cd > 0:
-			sound_synth.play_sfx("countdown_beep")
-		elif _lan_prev_race_state == int(SimConstants.RaceState.COUNTDOWN) and cur_state == int(SimConstants.RaceState.RACING):
-			sound_synth.play_sfx("countdown_go")
-		if cur_state == int(SimConstants.RaceState.FINISHED) and _lan_prev_race_state != cur_state:
-			sound_synth.play_sfx("race_finish")
-		elif pk.lap > _lan_prev_lap:
-			sound_synth.play_sfx("lap_complete")
-		elif pk.checkpoints_cleared > _lan_prev_cps:
-			sound_synth.play_sfx("checkpoint_ding")
-		if cur_held != int(SimConstants.PowerupType.NONE) and _lan_prev_held_pu == int(SimConstants.PowerupType.NONE):
-			sound_synth.play_sfx("star_collect")
-		if pk.turbo_timer > _lan_prev_turbo + 0.2:
-			sound_synth.play_sfx("turbo_whoosh")
-		if pk.bubble_timer > _lan_prev_bubble + 0.2:
-			sound_synth.play_sfx("bubble_pop")
-		if pk.confetti_slow_timer > _lan_prev_confetti + 0.2:
-			sound_synth.play_sfx("confetti_burst")
-		if pk.magnet_timer > _lan_prev_magnet + 0.2:
-			sound_synth.play_sfx("magnet_hum")
-		if pk.boost_pad_timer > _lan_prev_boost + 0.2:
-			sound_synth.play_sfx("boost_pad")
-
-	_lan_prev_race_state = cur_state
-	_lan_prev_cd_digit = cur_cd
-	_lan_prev_lap = pk.lap
-	_lan_prev_cps = pk.checkpoints_cleared
-	_lan_prev_held_pu = cur_held
-	_lan_prev_turbo = pk.turbo_timer
-	_lan_prev_bubble = pk.bubble_timer
-	_lan_prev_confetti = pk.confetti_slow_timer
-	_lan_prev_magnet = pk.magnet_timer
-	_lan_prev_boost = pk.boost_pad_timer
 
 
 # ==============================================================================

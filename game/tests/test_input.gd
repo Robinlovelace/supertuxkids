@@ -33,6 +33,8 @@ func _init() -> void:
 	_test_r1_hotplug_and_aux_ch5_priming()
 	_test_r1_calibration_wizard_hardening()
 	_test_r1_sound_synth_shutdown_and_arpeggio_smoothness()
+	_test_r2_touch_kb_fallback_and_hotplug()
+	_test_r2_calibration_wizard_stick_release_and_ratchet()
 
 	print("=== Summary: %d passed, %d failed ===" % [passed, failed])
 	quit(0 if failed == 0 else 1)
@@ -1098,6 +1100,261 @@ func _test_r1_sound_synth_shutdown_and_arpeggio_smoothness() -> void:
 
 	root.remove_child(synth)
 	synth.free()
+
+
+func _test_r2_touch_kb_fallback_and_hotplug() -> void:
+	print("\n[15] R2-CC-06 / R2-CC-07: Touch + Keyboard fallback & Disconnected Slot 0 hotplug")
+
+	# R2-CC-06: Slot 0 on TOUCH_TWIN_STICK keeps WASD/Arrows/Space/C/R/1-4/G active alongside touch gimbals
+	var inp = T12InputScript.new()
+	inp.use_virtual_devices = true
+	inp.assign_slot(0, T12InputScript.Preset.TOUCH_TWIN_STICK, -1)
+
+	# Touch idle + Keyboard W/D/Space/C/R/3 pressed -> all active on Slot 0
+	inp.set_touch_state(false, 0.0, false, 0.0)
+	inp.set_virtual_key(KEY_W, true)
+	inp.set_virtual_key(KEY_D, true)
+	inp.set_virtual_key(KEY_SPACE, true)
+	inp.set_virtual_key(KEY_C, true)
+	inp.set_virtual_key(KEY_R, true)
+	inp.set_virtual_key(KEY_3, true)
+	var f_kb1 = inp.poll_slot(0)
+	var f_kb2 = inp.poll_slot(0)  # Held next tick: edges must not re-fire
+	inp.clear_virtual_keys()
+	inp.set_virtual_key(KEY_UP, true)
+	inp.set_virtual_key(KEY_LEFT, true)
+	inp.set_virtual_key(KEY_G, true)
+	var f_kb3 = inp.poll_slot(0)
+	inp.clear_virtual_keys()
+	_expect(
+		absf(f_kb1.throttle - 1.0) < 0.001
+		and absf(f_kb1.steer - 1.0) < 0.001
+		and f_kb1.powerup_pressed
+		and f_kb1.powerup_held
+		and f_kb1.camera_pressed
+		and f_kb1.reset_pressed
+		and f_kb1.governor_direct == 2
+		and not f_kb2.powerup_pressed
+		and not f_kb2.camera_pressed
+		and not f_kb2.reset_pressed
+		and absf(f_kb3.throttle - 1.0) < 0.001
+		and absf(f_kb3.steer - (-1.0)) < 0.001
+		and f_kb3.governor_cycle,
+		"TOUCH_TWIN_STICK Slot 0 merges WASD/Arrows/Space/C/R/1-4/G keyboard fallback (R2-CC-06)",
+		"t=%.2f s=%.2f pwr=%s cam=%s rst=%s g=%d cyc=%s" % [
+			f_kb1.throttle, f_kb1.steer, str(f_kb1.powerup_pressed), str(f_kb1.camera_pressed),
+			str(f_kb1.reset_pressed), f_kb1.governor_direct, str(f_kb3.governor_cycle)
+		]
+	)
+
+	# Touch gimbals still work when active, and Slot 0 must NOT bleed Keyboard P1 if Slot 1 owns KEYBOARD_P1
+	inp.set_touch_state(true, 0.9, true, -0.8)
+	var f_touch = inp.poll_slot(0)
+	inp.set_touch_state(false, 0.0, false, 0.0)
+	inp.assign_slot(1, T12InputScript.Preset.KEYBOARD_P1, -1)
+	inp.set_virtual_key(KEY_W, true)
+	inp.set_virtual_key(KEY_SPACE, true)
+	var f_s0_2p = inp.poll_slot(0)
+	var f_s1_2p = inp.poll_slot(1)
+	inp.clear_virtual_keys()
+	_expect(
+		f_touch.source_label == "TOUCH RC"
+		and f_touch.throttle > 0.5
+		and f_s0_2p.throttle == 0.0
+		and not f_s0_2p.powerup_pressed
+		and absf(f_s1_2p.throttle - 1.0) < 0.001
+		and f_s1_2p.powerup_pressed,
+		"TOUCH_TWIN_STICK preserves touch input and avoids Keyboard P1 bleed when Slot 1 owns KEYBOARD_P1"
+	)
+
+	# R2-CC-07: try_hotplug_bind_primary() replaces a disconnected Slot 0 HID (device_id < 0) with a different controller
+	var hp = T12InputScript.new()
+	hp.register_virtual_joypad(0, "RadioMaster T12 EdgeTX", "guid-r2-t12-a", 8)
+	hp.auto_assign_slots(1)
+	hp.unregister_virtual_joypad(0)
+	var slot0_disc = hp.get_slot(0)
+	var was_disconnected_hid: bool = (
+		slot0_disc.preset == T12InputScript.Preset.T12_TWIN_STICK
+		and slot0_disc.device_id == -1
+	)
+	# Plug in a DIFFERENT replacement controller (gamepad, different GUID -> won't match disconnected_profile_key)
+	hp.register_virtual_joypad(1, "Xbox Wireless Controller", "guid-r2-xbox-b", 6)
+	var bound_replacement: bool = hp.try_hotplug_bind_primary(1)
+	hp.set_virtual_axis(1, JOY_AXIS_LEFT_Y, -1.0)
+	var f_rep = hp.poll_slot(0)
+	_expect(
+		was_disconnected_hid
+		and bound_replacement
+		and hp.get_slot(0).preset == T12InputScript.Preset.STANDARD_GAMEPAD
+		and hp.get_slot(0).device_id == 1
+		and f_rep.connected
+		and absf(f_rep.throttle - 1.0) < 0.001,
+		"try_hotplug_bind_primary() binds replacement controller into disconnected Slot 0 HID (R2-CC-07)",
+		"disc=%s ok=%s preset=%d dev=%d thr=%.2f" % [
+			str(was_disconnected_hid), str(bound_replacement), hp.get_slot(0).preset, hp.get_slot(0).device_id, f_rep.throttle
+		]
+	)
+
+	# Also binds cleanly over Preset.NONE, and still refuses to steal a device already assigned to Slot 1
+	hp.register_virtual_joypad(2, "Jumper T12 HID", "guid-r2-t12-c", 8)
+	hp.assign_slot(1, T12InputScript.Preset.T12_TWIN_STICK, 2)
+	hp.unassign_slot(0)
+	var steal_s1: bool = hp.try_hotplug_bind_primary(2)
+	hp.register_virtual_joypad(3, "Jumper T12 HID", "guid-r2-t12-d", 8)
+	var bind_over_none: bool = hp.try_hotplug_bind_primary(3)
+	_expect(
+		not steal_s1
+		and bind_over_none
+		and hp.get_slot(0).device_id == 3
+		and hp.get_slot(1).device_id == 2,
+		"try_hotplug_bind_primary() binds over Preset.NONE without stealing another slot's controller"
+	)
+
+
+func _test_r2_calibration_wizard_stick_release_and_ratchet() -> void:
+	print("\n[16] R2-CC-04: CalibrationWizard stick-release, auto_advance_stir & ratcheted-high fixes")
+	var dt: float = 1.0 / 60.0
+
+	# (a) Slight left-stick X (Rudder, axis 3) tilt (+0.50) during Step 3 released to centre on entering Step 3b
+	var wiz_a = CalibrationWizardScript.new()
+	wiz_a.start("RadioMaster T12 EdgeTX", "guid-r2-cal-a", 8)
+	for _i: int in range(32):
+		wiz_a.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	for i: int in range(36):
+		var a: float = (float(i) / 35.0) * TAU
+		wiz_a.update(PackedFloat32Array([sin(a) * 0.95, 0.0, cos(a) * 0.95, sin(a) * 0.95, -1.0, -1.0, 0.0, 0.0]), dt)
+	wiz_a.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	wiz_a.confirm_step()
+	# Push throttle (axis 2) UP to +0.95 while inadvertently tilting Rudder (axis 3) to +0.55
+	for _i: int in range(25):
+		wiz_a.update(PackedFloat32Array([0.0, 0.0, 0.95, 0.55, -1.0, -1.0, 0.0, 0.0]), dt)
+	var entered_steer: bool = (
+		wiz_a.step == CalibrationWizardScript.Step.ASSIGN_STEER
+		and wiz_a.detected_throttle_axis == 2
+		and not wiz_a.detected_throttle_inverted
+	)
+	# Release left stick back to centre rest (0.0) and hold hands off for 0.6 s -> MUST NOT register axis 3 inverted!
+	for _i: int in range(36):
+		wiz_a.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	var no_release_hijack: bool = (
+		wiz_a.step == CalibrationWizardScript.Step.ASSIGN_STEER
+		and wiz_a.detected_steer_axis == -1
+	)
+	# Now push right stick X (axis 0) RIGHT (+0.92) -> registers cleanly
+	for _i: int in range(25):
+		wiz_a.update(PackedFloat32Array([0.92, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	_expect(
+		entered_steer
+		and no_release_hijack
+		and wiz_a.is_complete()
+		and wiz_a.detected_steer_axis == 0
+		and not wiz_a.detected_steer_inverted,
+		"Releasing tilted Rudder stick back to centre in Step 3b never registers as inverted steer (R2-CC-04a)",
+		"ent=%s no_hij=%s done=%s s_ax=%d s_inv=%s" % [
+			str(entered_steer), str(no_release_hijack), str(wiz_a.is_complete()),
+			wiz_a.detected_steer_axis, str(wiz_a.detected_steer_inverted)
+		]
+	)
+
+	# (b) auto_advance_stir = true exits Step 1 while sticks are deflected at extremes; releasing never registers inverted!
+	var wiz_b = CalibrationWizardScript.new()
+	wiz_b.start("Xbox Wireless Controller", "guid-r2-cal-b", 6)
+	wiz_b.auto_advance_stir = true
+	for _i: int in range(32):
+		wiz_b.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), dt)
+	# Sweep min/max then hold sticks deflected at extremes until auto_advance_stir fires
+	wiz_b.update(PackedFloat32Array([-0.95, -0.95, -0.95, 0.0, 0.0, 0.0]), dt)
+	for _i: int in range(35):
+		if wiz_b.step == CalibrationWizardScript.Step.ASSIGN_THROTTLE:
+			break
+		wiz_b.update(PackedFloat32Array([0.95, 0.95, 0.95, 0.0, 0.0, 0.0]), dt)
+	var auto_advanced: bool = (wiz_b.step == CalibrationWizardScript.Step.ASSIGN_THROTTLE)
+	# Release deflected sticks back to rest (0.0) and wait 0.6 s -> MUST NOT trigger inverted throttle!
+	for _i: int in range(36):
+		wiz_b.update(PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), dt)
+	var no_auto_hijack: bool = (
+		wiz_b.step == CalibrationWizardScript.Step.ASSIGN_THROTTLE
+		and wiz_b.detected_throttle_axis == -1
+	)
+	# Push Left Stick Y (axis 1) UP (-0.95 inverted) -> registers cleanly
+	for _i: int in range(25):
+		wiz_b.update(PackedFloat32Array([0.0, -0.95, 0.0, 0.0, 0.0, 0.0]), dt)
+	_expect(
+		auto_advanced
+		and no_auto_hijack
+		and wiz_b.step == CalibrationWizardScript.Step.ASSIGN_STEER
+		and wiz_b.detected_throttle_axis == 1
+		and wiz_b.detected_throttle_inverted,
+		"auto_advance_stir exiting Step 1 while sticks are deflected never hijacks Step 3 on release (R2-CC-04b)",
+		"auto=%s no_hij=%s step=%d t_ax=%d t_inv=%s" % [
+			str(auto_advanced), str(no_auto_hijack), int(wiz_b.step),
+			wiz_b.detected_throttle_axis, str(wiz_b.detected_throttle_inverted)
+		]
+	)
+
+	# (c1) Ratcheted throttle left partially high (+0.70) after Step 1: pushing UP to +0.96 registers non-inverted ratcheted!
+	var wiz_c1 = CalibrationWizardScript.new()
+	wiz_c1.start("RadioMaster T12 EdgeTX", "guid-r2-cal-c1", 8)
+	for _i: int in range(32):
+		wiz_c1.update(PackedFloat32Array([0.0, 0.0, -0.94, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	for i: int in range(36):
+		var a: float = (float(i) / 35.0) * TAU
+		wiz_c1.update(PackedFloat32Array([sin(a) * 0.95, 0.0, cos(a) * 0.96, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	# Stop with ratcheted Ch3 left high at +0.70 (and Aux Ch5 flipped at +1.0)
+	wiz_c1.update(PackedFloat32Array([0.0, 0.0, 0.70, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	wiz_c1.confirm_step()
+	# Sit stationary at +0.70 for 0.6 s -> must NOT trigger yet
+	for _i: int in range(36):
+		wiz_c1.update(PackedFloat32Array([0.0, 0.0, 0.70, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	var c1_wait_ok: bool = (wiz_c1.step == CalibrationWizardScript.Step.ASSIGN_THROTTLE)
+	# Push Ch3 UP from +0.70 to +0.96 -> moves toward opposite pole and registers non-inverted ratcheted!
+	for _i: int in range(25):
+		wiz_c1.update(PackedFloat32Array([0.0, 0.0, 0.96, 0.0, 1.0, -1.0, 0.0, 0.0]), dt)
+	_expect(
+		c1_wait_ok
+		and wiz_c1.step == CalibrationWizardScript.Step.ASSIGN_STEER
+		and wiz_c1.detected_throttle_axis == 2
+		and not wiz_c1.detected_throttle_inverted
+		and wiz_c1.detected_ratcheted_throttle,
+		"Ratcheted throttle left high (+0.70) after Step 1 registers UP push (+0.96) cleanly (R2-CC-04c1)",
+		"wait=%s step=%d ax=%d inv=%s ratch=%s" % [
+			str(c1_wait_ok), int(wiz_c1.step), wiz_c1.detected_throttle_axis,
+			str(wiz_c1.detected_throttle_inverted), str(wiz_c1.detected_ratcheted_throttle)
+		]
+	)
+
+	# (c2) Ratcheted throttle left high (+0.70) after Step 1: pulling DOWN to -0.94 resets baseline without inverted hijack, then UP registers cleanly!
+	var wiz_c2 = CalibrationWizardScript.new()
+	wiz_c2.start("RadioMaster T12 EdgeTX", "guid-r2-cal-c2", 8)
+	for _i: int in range(32):
+		wiz_c2.update(PackedFloat32Array([0.0, 0.0, -0.94, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	for i: int in range(36):
+		var a: float = (float(i) / 35.0) * TAU
+		wiz_c2.update(PackedFloat32Array([sin(a) * 0.95, 0.0, cos(a) * 0.96, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	wiz_c2.update(PackedFloat32Array([0.0, 0.0, 0.70, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	wiz_c2.confirm_step()
+	# Pull Ch3 DOWN to bottom rest (-0.94) and pause 0.6 s -> MUST NOT register inverted!
+	for _i: int in range(36):
+		wiz_c2.update(PackedFloat32Array([0.0, 0.0, -0.94, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	var c2_no_inv: bool = (
+		wiz_c2.step == CalibrationWizardScript.Step.ASSIGN_THROTTLE
+		and wiz_c2.detected_throttle_axis == -1
+	)
+	# Now push Ch3 UP to +0.95 -> registers non-inverted ratcheted!
+	for _i: int in range(25):
+		wiz_c2.update(PackedFloat32Array([0.0, 0.0, 0.95, 0.0, -1.0, -1.0, 0.0, 0.0]), dt)
+	_expect(
+		c2_no_inv
+		and wiz_c2.step == CalibrationWizardScript.Step.ASSIGN_STEER
+		and wiz_c2.detected_throttle_axis == 2
+		and not wiz_c2.detected_throttle_inverted
+		and wiz_c2.detected_ratcheted_throttle,
+		"Lowering left-high ratcheted throttle to bottom never triggers inverted; subsequent UP registers ratcheted (R2-CC-04c2)",
+		"no_inv=%s step=%d ax=%d inv=%s ratch=%s" % [
+			str(c2_no_inv), int(wiz_c2.step), wiz_c2.detected_throttle_axis,
+			str(wiz_c2.detected_throttle_inverted), str(wiz_c2.detected_ratcheted_throttle)
+		]
+	)
 
 
 ## Returns peak amplitude in [0, 1], or -1.0 if any sample is NaN/Inf or out of [-1, 1].

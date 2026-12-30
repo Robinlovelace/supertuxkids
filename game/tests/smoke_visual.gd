@@ -302,14 +302,23 @@ func _shot_07_lesson5_parking() -> bool:
 		var gate_pos: Vector2 = samp.pos + samp.normal_left * (1.65 * side)
 		var gate_yaw: float = atan2(samp.tangent.y, samp.tangent.x)
 		pk.reset_at(gate_pos - samp.tangent * 0.65, gate_yaw, samp.s)
+		var pre_proj: TrackData.ProjectionResult = _app.world.track.project_point(pk.pos)
+		pk.track_s = pre_proj.s
+		pk.track_progress = pre_proj.progress
 		_app._active_lesson_hud = _app.lesson_manager.update(_app.world, SimConstants.FIXED_DT)
 		pk.pos = gate_pos + samp.tangent * 0.65
+		var post_proj: TrackData.ProjectionResult = _app.world.track.project_point(pk.pos)
+		pk.track_s = post_proj.s
+		pk.track_progress = post_proj.progress
 		_app._active_lesson_hud = _app.lesson_manager.update(_app.world, SimConstants.FIXED_DT)
 
 	# Position Kart 0 smoothly heading south toward the open glowing blue Driveway Garage Bay!
 	var bay: Dictionary = _app.world.track.get_garage_bay()
 	var bay_center: Vector2 = bay.get("center", Vector2(-5.5, -13.8)) as Vector2
 	pk.reset_at(Vector2(bay_center.x, -10.3), -PI * 0.5, 0.0)
+	var bay_proj: TrackData.ProjectionResult = _app.world.track.project_point(pk.pos)
+	pk.track_s = bay_proj.s
+	pk.track_progress = bay_proj.progress
 	pk.speed = 1.65
 	pk.steer_angle = 0.08
 	var park_frame := _make_frame(0.36, 0.14, 0.42, 0.18, "T12 HID")

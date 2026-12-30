@@ -41,9 +41,10 @@ func _run_all_async() -> void:
 	await _test_flow_parent_corner_ceiling_and_persistence(app)
 	await _test_fast_mode_and_touch_piping(app)
 	await _test_r1_render_ui_hud_app_regressions(app)
+	await _test_r2_app_render_regressions(app)
 
 	# Tear down AppMain completely and verify zero leaked/orphaned nodes
-	print("\n[9] Teardown & Zero Leaked / Orphaned Nodes Check")
+	print("\n[10] Teardown & Zero Leaked / Orphaned Nodes Check")
 	app.enter_title()
 	root.remove_child(app)
 	app.queue_free()
@@ -794,6 +795,293 @@ func _test_r1_render_ui_hud_app_regressions(app: AppMain) -> void:
 		"drop=%s port=%s res=%s setup=%s disc=%s" % [
 			str(host_dropdown_ok), str(empty_port_ok), str(client_res_disabled), str(left_lan_on_setup), str(disc_from_paused_ok),
 		]
+	)
+
+	app.enter_title()
+
+
+# ==============================================================================
+# [9] Round 2 Regressions: Single-Fire LAN SFX, 3P Pause Hotplug, Paused LAN & CP Dimming
+# ==============================================================================
+
+func _test_r2_app_render_regressions(app: AppMain) -> void:
+	print("\n[9] Round 2 Regressions: Single-Fire LAN SFX, 3P Pause Hotplug, Paused LAN & Non-Lap Beacons")
+	app.apply_parent_settings({
+		"speed_cap_ceiling": SimConstants.GovernorLevel.TURBO,
+		"touch_gimbals_mode": "off",
+	}, false)
+
+	# 9a. Single-fire LAN client SFX (zero duplicates, zero unknown SFX names)
+	var host_lan := LanMultiplayer.new()
+	var host_world := RaceWorld.new()
+	host_lan.set_broadcast_target("127.0.0.1")
+	var host_err: Error = host_lan.start_host(
+		"HostR2", "backyard_oval", SimConstants.GovernorLevel.CRUISER, 2, 45931, 45932
+	)
+	app.open_lan_lobby()
+	var join_err: Error = app.lan_multiplayer.join_room("127.0.0.1", 45931, "ClientR2")
+	for _i: int in range(12):
+		host_lan.poll(SimConstants.FIXED_DT)
+		app.lan_multiplayer.poll(SimConstants.FIXED_DT)
+		if app.lan_multiplayer.net_state == LanMultiplayer.NetState.LOBBY:
+			break
+
+	host_lan.host_start_match(host_world, false)
+	for _i: int in range(12):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		if app.state == AppMain.AppState.PLAYING_LAN:
+			app._step_playing_lan(SimConstants.FIXED_DT)
+		else:
+			app.lan_multiplayer.poll(SimConstants.FIXED_DT)
+
+	# Park both karts cleanly away from track triggers so only injected transitions fire
+	var hk0: KartPhysics.KartState = host_world.get_kart(0)
+	var hk1: KartPhysics.KartState = host_world.get_kart(1)
+	if hk0 != null:
+		hk0.reset_at(Vector2(6.0, -9.0), 0.0, 0.0)
+	if hk1 != null:
+		hk1.reset_at(Vector2(-5.5, 9.0), PI, 0.0)
+	for _i: int in range(12):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		app._step_playing_lan(SimConstants.FIXED_DT)
+
+	# Trigger one checkpoint, one star pickup, one Turbo Star, and one Confetti Slow on client kart
+	app.sound_synth._voices.clear()
+	app.world.drain_events()
+	if hk1 != null:
+		hk1.checkpoints_cleared = 1
+		hk1.held_powerup = SimConstants.PowerupType.TURBO_STAR
+		hk1.turbo_timer = 2.4
+		hk1.confetti_slow_timer = 1.8
+
+	var sfx_counts: Dictionary = {}
+	var unknown_sfx: Array[String] = []
+	for _i: int in range(18):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		app._step_playing_lan(SimConstants.FIXED_DT)
+		for v: SoundSynth.SfxVoice in app.sound_synth._voices:
+			sfx_counts[v.kind] = int(sfx_counts.get(v.kind, 0)) + 1
+			if not SoundSynth.SUPPORTED_SFX.has(v.kind):
+				unknown_sfx.append(v.kind)
+		app.sound_synth._voices.clear()
+
+	_expect(
+		host_err == OK
+		and join_err == OK
+		and app.state == AppMain.AppState.PLAYING_LAN
+		and app.lan_multiplayer.local_kart_id == 1
+		and not app.has_method("_sync_or_synthesize_lan_client_sfx")
+		and int(sfx_counts.get("checkpoint_ding", 0)) == 1
+		and int(sfx_counts.get("star_collect", 0)) == 1
+		and int(sfx_counts.get("turbo_whoosh", 0)) == 1
+		and int(sfx_counts.get("confetti_pop", 0)) == 1
+		and unknown_sfx.is_empty(),
+		"R2-QA-02/R2-CC-02: LAN client SFX fires once per event with zero duplicates and zero unknown SFX names",
+		"counts=%s unknown=%s" % [str(sfx_counts), str(unknown_sfx)]
+	)
+
+	# 9b. Paused LAN client keeps local_kart_id camera, drains events silently, and survives >5 s Calibration
+	app.set_camera_mode(CameraRig.MODE_CHASE_CAM, true)
+	app.camera_rig.snap_to_target(app.world.karts, app.lan_multiplayer.local_kart_id)
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+
+	app.pause_game()
+	app.sound_synth._voices.clear()
+	if hk1 != null:
+		hk1.checkpoints_cleared = 2
+		hk1.bubble_timer = 3.5
+		hk1.magnet_timer = 2.5
+
+	for _i: int in range(30):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		app._physics_process(SimConstants.FIXED_DT)
+		app.sync_visuals_and_audio(0.05)
+
+	var k0_world: Vector3 = SimConstants.sim_to_world(app.world.get_kart(0).pos, 0.0)
+	var k1_world: Vector3 = SimConstants.sim_to_world(app.world.get_kart(1).pos, 0.0)
+	var cam_pos: Vector3 = app.camera_rig.get_camera().global_position
+	var cam_kept_local: bool = (
+		cam_pos.distance_to(k1_world) < 8.0
+		and cam_pos.distance_to(k1_world) < cam_pos.distance_to(k0_world) * 0.4
+	)
+	var paused_events_empty: bool = app.world.peek_events().is_empty()
+	var paused_sfx_silent: bool = app.sound_synth._voices.is_empty()
+
+	# Open Calibration from PAUSED during LAN match and hold > 5.5 s (past 5.0 s PEER_TIMEOUT_SEC)
+	app.open_calibration_screen()
+	for _i: int in range(340):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		app._physics_process(SimConstants.FIXED_DT)
+	var cal_survived_lan: bool = (
+		app.state == AppMain.AppState.CALIBRATION
+		and app.lan_multiplayer.role == LanMultiplayer.Role.CLIENT
+		and app.world.peek_events().is_empty()
+		and host_lan._peers.size() == 2
+	)
+
+	# Close calibration -> resume -> confirm zero buffered SFX burst on resume
+	app._on_close_calibration()
+	app.resume_game()
+	app.sound_synth._voices.clear()
+	app._step_playing_lan(SimConstants.FIXED_DT)
+	var no_resume_burst: bool = app.sound_synth._voices.is_empty()
+
+	_expect(
+		cam_kept_local and paused_events_empty and paused_sfx_silent and cal_survived_lan and no_resume_burst,
+		"R2-CC-08: Paused LAN client keeps local_kart_id camera, drains events silently without resume burst, and stays alive >5 s in Calibration",
+		"cam=%s empty=%s silent=%s cal=%s no_burst=%s" % [
+			str(cam_kept_local), str(paused_events_empty), str(paused_sfx_silent),
+			str(cal_survived_lan), str(no_resume_burst),
+		]
+	)
+
+	host_lan.leave(false)
+	app.enter_title()
+
+	# 9c. Hotplugging a USB controller while PAUSED (or in CALIBRATION) during a 3P local race preserves P2 & P3 slots
+	app.t12_input.use_virtual_devices = true
+	app.t12_input.clear_virtual_joypads()
+	app.t12_input.register_virtual_joypad(0, "RadioMaster T12 EdgeTX", "guid-r2-p1", 8)
+	app.start_race_session({
+		"track_id": "backyard_oval",
+		"laps": 2,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 3,
+		"ai_count": 1,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	var p1_pre: int = app.t12_input.get_slot(0).preset
+	var p2_pre: int = app.t12_input.get_slot(1).preset
+	var p3_pre: int = app.t12_input.get_slot(2).preset
+
+	app.pause_game()
+	app.t12_input.register_virtual_joypad(3, "Xbox Wireless Controller", "guid-r2-extra", 8)
+	app._on_joypad_connected(3, "Xbox Wireless Controller", false)
+	var p1_paused: int = app.t12_input.get_slot(0).preset
+	var p2_paused: int = app.t12_input.get_slot(1).preset
+	var p3_paused: int = app.t12_input.get_slot(2).preset
+
+	# Also verify connecting a device while CALIBRATION is opened from PAUSED never wipes P2/P3
+	app.open_calibration_screen()
+	app.t12_input.register_virtual_joypad(4, "Generic Gamepad", "guid-r2-cal", 8)
+	app._on_joypad_connected(4, "Generic Gamepad", false)
+	var p2_cal: int = app.t12_input.get_slot(1).preset
+	var p3_cal: int = app.t12_input.get_slot(2).preset
+	app._on_close_calibration()
+	app.resume_game()
+
+	# Start a 3P local race with 0 controllers (Slot 0=KB1, Slot 1=KB2, Slot 2=NONE), pause, then hotplug USB T12
+	app.t12_input.clear_virtual_joypads()
+	app.start_race_session({
+		"track_id": "backyard_oval",
+		"laps": 2,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 3,
+		"ai_count": 0,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	app.pause_game()
+	app.t12_input.register_virtual_joypad(5, "RadioMaster T12 EdgeTX", "guid-r2-p3slot", 8)
+	app._on_joypad_connected(5, "RadioMaster T12 EdgeTX", true)
+	var fill_p1_ok: bool = (app.t12_input.get_slot(0).preset == T12Input.Preset.KEYBOARD_P1)
+	var fill_p2_ok: bool = (app.t12_input.get_slot(1).preset == T12Input.Preset.KEYBOARD_P2)
+	var fill_p3_ok: bool = (
+		app.t12_input.get_slot(2).preset == T12Input.Preset.T12_TWIN_STICK
+		and app.t12_input.get_slot(2).device_id == 5
+	)
+
+	_expect(
+		p1_pre == T12Input.Preset.T12_TWIN_STICK
+		and p2_pre == T12Input.Preset.KEYBOARD_P1
+		and p3_pre == T12Input.Preset.KEYBOARD_P2
+		and p1_paused == p1_pre
+		and p2_paused == p2_pre
+		and p3_paused == p3_pre
+		and p2_cal == p2_pre
+		and p3_cal == p3_pre
+		and fill_p1_ok
+		and fill_p2_ok
+		and fill_p3_ok,
+		"R2-QA-03/R2-CC-07: Hotplugging a USB controller while PAUSED or in CALIBRATION preserves 3P slots and binds unassigned slots cleanly",
+		"paused=(%d,%d,%d) cal=(%d,%d) fill=(%s,%s,%s)" % [
+			p1_paused, p2_paused, p3_paused, p2_cal, p3_cal,
+			str(fill_p1_ok), str(fill_p2_ok), str(fill_p3_ok),
+		]
+	)
+	app.t12_input.clear_virtual_joypads()
+
+	# 9d. Non-lap Lesson 1 checkpoint beacon stays neutral white (not pulsing gold); Lesson 4 stays pulsing gold
+	app.start_lesson_session(1)
+	app.track_renderer.sync_world(app.world, app.lesson_manager.get_world_markers(), 0.25)
+	var cp0_bmat: StandardMaterial3D = app.track_renderer._checkpoint_beacon_mats[0]
+	var cp0_smat: StandardMaterial3D = app.track_renderer._checkpoint_strip_mats[0]
+	var l1_albedo_a: Color = cp0_bmat.albedo_color
+	var l1_energy_a: float = cp0_bmat.emission_energy_multiplier
+	var l1_strip_a: Color = cp0_smat.albedo_color if cp0_smat != null else Color.WHITE
+	app.track_renderer.sync_world(app.world, app.lesson_manager.get_world_markers(), 1.0)
+	var l1_energy_b: float = cp0_bmat.emission_energy_multiplier
+	var l1_neutral: bool = (
+		not app.world.checkpoints_enabled
+		and l1_albedo_a.b > 0.75
+		and l1_strip_a.b > 0.75
+		and l1_energy_a < 0.5
+		and absf(l1_energy_a - l1_energy_b) < 0.001
+	)
+
+	app.start_lesson_session(4)
+	app.track_renderer.sync_world(app.world, app.lesson_manager.get_world_markers(), 0.25)
+	var l4_bmat: StandardMaterial3D = app.track_renderer._checkpoint_beacon_mats[0]
+	var l4_gold: bool = (
+		app.world.checkpoints_enabled
+		and l4_bmat.albedo_color.r > 0.9
+		and l4_bmat.albedo_color.b < 0.3
+		and l4_bmat.emission_energy_multiplier > 1.0
+	)
+
+	_expect(
+		l1_neutral and l4_gold,
+		"R2-CC-09: Non-lap Lesson 1 checkpoint beacons stay dim neutral white while lap Lesson 4 pulses gold",
+		"l1_albedo=%s l1_e=%.2f/%.2f l4_albedo=%s l4_e=%.2f" % [
+			str(l1_albedo_a), l1_energy_a, l1_energy_b, str(l4_bmat.albedo_color), l4_bmat.emission_energy_multiplier,
+		]
+	)
+
+	# 9e. Lesson 5 slalom setup with track_progress updated from project_point marks all 5 gates done=true (R2-QA-04)
+	app.start_lesson_session(5)
+	var slalom_progs: Array[float] = [0.40, 0.48, 0.56, 0.64, 0.72]
+	var l5_pk: KartPhysics.KartState = app.world.get_kart(0)
+	for i: int in range(slalom_progs.size()):
+		var samp: TrackData.SplineSample = app.world.track.sample_at_progress(slalom_progs[i])
+		var side: float = 1.0 if (i % 2 == 0) else -1.0
+		var gate_pos: Vector2 = samp.pos + samp.normal_left * (1.65 * side)
+		var gate_yaw: float = atan2(samp.tangent.y, samp.tangent.x)
+		l5_pk.reset_at(gate_pos - samp.tangent * 0.65, gate_yaw, samp.s)
+		var pre_proj: TrackData.ProjectionResult = app.world.track.project_point(l5_pk.pos)
+		l5_pk.track_s = pre_proj.s
+		l5_pk.track_progress = pre_proj.progress
+		app._active_lesson_hud = app.lesson_manager.update(app.world, SimConstants.FIXED_DT)
+		l5_pk.pos = gate_pos + samp.tangent * 0.65
+		var post_proj: TrackData.ProjectionResult = app.world.track.project_point(l5_pk.pos)
+		l5_pk.track_s = post_proj.s
+		l5_pk.track_progress = post_proj.progress
+		app._active_lesson_hud = app.lesson_manager.update(app.world, SimConstants.FIXED_DT)
+
+	var l5_markers: Array = app._active_lesson_hud.world_markers if app._active_lesson_hud != null else []
+	var done_gates: int = 0
+	for m: Variant in l5_markers:
+		if m is Dictionary and String((m as Dictionary).get("type", "")) == "gate" and bool((m as Dictionary).get("done", false)):
+			done_gates += 1
+	_expect(
+		done_gates == 5,
+		"R2-QA-04: Lesson 5 slalom setup marks all 5 gates (including Gate #5) done=true",
+		"done_gates=%d" % done_gates
 	)
 
 	app.enter_title()

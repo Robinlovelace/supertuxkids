@@ -162,14 +162,21 @@ func sync_world(world: RaceWorld, lesson_markers: Array = [], time_s: float = 0.
 	if _garage_door_bumper != null and world.track != null:
 		_garage_door_bumper.visible = not world.track.is_garage_bay_open()
 
-	# 2. Update glowing checkpoint light beacons (emerald passed, pulsing gold next, soft white upcoming)
+	# 2. Update glowing checkpoint light beacons (neutral subtle white when disabled in non-lap tutorials;
+	# otherwise emerald passed, pulsing gold next, soft white upcoming)
 	var lead_human: KartPhysics.KartState = _find_primary_human(world)
 	var cleared_count: int = lead_human.checkpoints_cleared if lead_human != null else 0
 	var cp_pulse: float = 0.78 + 0.32 * sin(time_s * 6.0)
 	for i: int in range(_checkpoint_beacon_mats.size()):
 		var bmat: StandardMaterial3D = _checkpoint_beacon_mats[i]
 		var smat: StandardMaterial3D = _checkpoint_strip_mats[i]
-		if i < cleared_count:
+		if not world.checkpoints_enabled:
+			bmat.albedo_color = Color(0.86, 0.89, 0.93)
+			bmat.emission = Color(0.66, 0.72, 0.80)
+			bmat.emission_energy_multiplier = 0.22
+			if smat != null:
+				smat.albedo_color = Color(0.84, 0.86, 0.90, 0.34)
+		elif i < cleared_count:
 			bmat.albedo_color = Color(0.08, 0.86, 0.36)
 			bmat.emission = Color(0.08, 0.84, 0.34)
 			bmat.emission_energy_multiplier = 1.9

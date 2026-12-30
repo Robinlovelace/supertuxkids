@@ -696,6 +696,7 @@ func host_start_match(world: RaceWorld = null, start_countdown: bool = true) -> 
 		"match_epoch": _host_match_epoch,
 		"start_countdown": start_countdown,
 		"players": _build_lobby_players_list(),
+		"peer_kart_ids": _build_peer_kart_map(),
 		"kart_configs": kart_cfgs,
 	}
 	_broadcast_ctrl({
@@ -705,6 +706,7 @@ func host_start_match(world: RaceWorld = null, start_countdown: bool = true) -> 
 		"laps": target_laps,
 		"match_epoch": _host_match_epoch,
 		"players": cfg["players"],
+		"peer_kart_ids": cfg["peer_kart_ids"],
 	})
 	if world != null:
 		broadcast_snapshot(world)
@@ -719,6 +721,7 @@ func host_return_to_lobby() -> void:
 	net_state = NetState.LOBBY
 	_host_world = null
 	_results_keepalive_accum = 0.0
+	_compact_lobby_kart_ids()
 	_broadcast_lobby_state()
 	lobby_updated.emit(get_lobby_state())
 
@@ -1144,34 +1147,50 @@ func apply_interpolated_to_world(world: RaceWorld) -> bool:
 
 	_synthesise_client_sfx(newest, world)
 
-	var interp_karts: Array[Dictionary] = get_interpolated_karts()
-	for ik: Dictionary in interp_karts:
-		var kid: int = int(ik["kart_id"])
+	var race_finished: bool = (newest.race_state == int(SimConstants.RaceState.FINISHED))
+	var interp_by_id: Dictionary = {}
+	if not race_finished:
+		for ik: Dictionary in get_interpolated_karts():
+			interp_by_id[int(ik["kart_id"])] = ik
+
+	for kid: int in newest.kart_order:
 		var k: KartPhysics.KartState = world.get_kart(kid)
 		if k == null:
 			continue
-		k.pos = ik["pos"]
-		k.yaw = float(ik["yaw"])
-		k.speed = float(ik["speed"])
-		k.steer_angle = float(ik["steer_angle"])
-		k.roll_rad = float(ik["roll_rad"])
-		k.pitch_rad = float(ik["pitch_rad"])
-		k.lap = int(ik["lap"])
-		k.checkpoints_cleared = int(ik["checkpoints_cleared"])
-		k.rank = int(ik["rank"])
-		k.held_powerup = clampi(int(ik["held_powerup"]), 0, 4) as SimConstants.PowerupType
-		k.finished = bool(ik["finished"])
-		k.braking = bool(ik["braking"])
-		k.is_wrong_way = bool(ik["is_wrong_way"])
-		k.turbo_timer = float(ik["turbo_timer"])
-		k.bubble_timer = float(ik["bubble_timer"])
-		k.confetti_slow_timer = float(ik["confetti_slow_timer"])
-		k.magnet_timer = float(ik["magnet_timer"])
-		k.boost_pad_timer = float(ik["boost_pad_timer"])
-		k.lap_timer = float(ik["lap_timer"])
-		k.best_lap_time = float(ik["best_lap_time"])
-		k.finish_time = float(ik["finish_time"])
-		k.magnet_target_id = int(ik["magnet_target_id"])
+
+		if not race_finished and interp_by_id.has(kid):
+			var ik: Dictionary = interp_by_id[kid]
+			var auth_ks: KartSnap = newest.karts_by_id.get(kid, null) as KartSnap
+			var auth_finished: bool = (auth_ks != null and auth_ks.finished)
+
+			k.pos = ik["pos"]
+			k.yaw = float(ik["yaw"])
+			k.speed = float(ik["speed"])
+			k.steer_angle = float(ik["steer_angle"])
+			k.roll_rad = float(ik["roll_rad"])
+			k.pitch_rad = float(ik["pitch_rad"])
+			k.held_powerup = clampi(int(ik["held_powerup"]), 0, 4) as SimConstants.PowerupType
+			k.braking = bool(ik["braking"])
+			k.is_wrong_way = bool(ik["is_wrong_way"])
+			k.turbo_timer = float(ik["turbo_timer"])
+			k.bubble_timer = float(ik["bubble_timer"])
+			k.confetti_slow_timer = float(ik["confetti_slow_timer"])
+			k.magnet_timer = float(ik["magnet_timer"])
+			k.boost_pad_timer = float(ik["boost_pad_timer"])
+			k.magnet_target_id = int(ik["magnet_target_id"])
+
+			# Never downgrade authoritative finish/podium fields with an 80 ms older interpolated frame
+			if not auth_finished:
+				k.lap = int(ik["lap"])
+				k.checkpoints_cleared = int(ik["checkpoints_cleared"])
+				k.rank = int(ik["rank"])
+				k.finished = bool(ik["finished"])
+				k.lap_timer = float(ik["lap_timer"])
+				if k.best_lap_time <= 0.0:
+					k.best_lap_time = float(ik["best_lap_time"])
+				if k.finish_time <= 0.0:
+					k.finish_time = float(ik["finish_time"])
+
 		k.wheel_spin = fposmod(k.wheel_spin + (k.speed / SimConstants.WHEEL_RADIUS) * SimConstants.FIXED_DT, TAU)
 		k.orientation = KartPhysics.classify_orientation(k.forward_2d(), world.camera_forward_2d)
 
@@ -1324,6 +1343,7 @@ func _handle_host_ctrl_packet(ip: String, port: int, addr_key: String, msg: Dict
 				"laps": target_laps,
 				"in_race": net_state == NetState.IN_RACE,
 				"players": _build_lobby_players_list(),
+				"peer_kart_ids": _build_peer_kart_map(),
 			})
 			_broadcast_lobby_state()
 			lobby_updated.emit(get_lobby_state())
@@ -1378,6 +1398,8 @@ func _remove_peer(pid: int, reason: String) -> void:
 
 	_addr_to_peer.erase(addr_key)
 	_peers.erase(pid)
+	if net_state == NetState.LOBBY:
+		_compact_lobby_kart_ids()
 	peer_left.emit(pid, reason)
 	_broadcast_lobby_state()
 	lobby_updated.emit(get_lobby_state())
@@ -1435,7 +1457,7 @@ func _handle_client_ctrl_packet(msg: Dictionary) -> void:
 			track_id = String(msg.get("track_id", track_id))
 			governor_index = clampi(int(msg.get("governor_index", governor_index)), 0, 3)
 			target_laps = maxi(int(msg.get("laps", target_laps)), 1)
-			_apply_client_players_list(msg.get("players", []))
+			_apply_client_players_list(msg.get("players", []), msg.get("peer_kart_ids", null))
 			var in_race: bool = bool(msg.get("in_race", false))
 			net_state = NetState.IN_RACE if in_race else NetState.LOBBY
 			lobby_updated.emit(get_lobby_state())
@@ -1454,17 +1476,22 @@ func _handle_client_ctrl_packet(msg: Dictionary) -> void:
 			track_id = String(msg.get("track_id", track_id))
 			governor_index = clampi(int(msg.get("governor_index", governor_index)), 0, 3)
 			target_laps = maxi(int(msg.get("laps", target_laps)), 1)
-			_apply_client_players_list(msg.get("players", []))
+			_apply_client_players_list(msg.get("players", []), msg.get("peer_kart_ids", null))
 			lobby_updated.emit(get_lobby_state())
 
 		"START_MATCH":
 			var incoming_epoch: int = int(msg.get("match_epoch", -1))
-			if incoming_epoch >= 0 and incoming_epoch == _client_match_epoch and net_state == NetState.IN_RACE and not _snapshot_buffer.is_empty():
-				return
+			if incoming_epoch >= 0 and _client_match_epoch >= 0:
+				var ep_cmp: int = _compare_match_epoch(incoming_epoch, _client_match_epoch)
+				if ep_cmp < 0:
+					return
+				if ep_cmp == 0 and net_state == NetState.IN_RACE and not _snapshot_buffer.is_empty():
+					_apply_client_players_list(msg.get("players", []), msg.get("peer_kart_ids", null))
+					return
 			track_id = String(msg.get("track_id", track_id))
 			governor_index = clampi(int(msg.get("governor_index", governor_index)), 0, 3)
 			target_laps = maxi(int(msg.get("laps", target_laps)), 1)
-			_apply_client_players_list(msg.get("players", []))
+			_apply_client_players_list(msg.get("players", []), msg.get("peer_kart_ids", null))
 			if incoming_epoch >= 0:
 				_client_match_epoch = incoming_epoch
 			net_state = NetState.IN_RACE
@@ -1490,32 +1517,53 @@ func _handle_client_ctrl_packet(msg: Dictionary) -> void:
 			disconnected.emit(reason)
 
 
+## Compare two match epochs in the 1..255 modular ring.
+## Returns +1 if incoming is newer (forward 1..127), 0 if equal, -1 if stale (older).
+static func _compare_match_epoch(incoming: int, current: int) -> int:
+	if current < 0:
+		return 1
+	if incoming == current:
+		return 0
+	if current == 0:
+		return 1 if incoming >= 1 else 0
+	if incoming <= 0:
+		return -1
+	var diff: int = posmod(incoming - current, 255)
+	if diff >= 1 and diff <= 127:
+		return 1
+	return -1
+
+
 func _handle_client_snapshot_packet(pkt: PackedByteArray) -> bool:
 	var sample: SnapshotSample = parse_snapshot_sample(pkt, _clock_s)
 	if not sample.valid:
 		return false
 
 	snapshots_received += 1
-	var epoch_changed: bool = (_client_match_epoch >= 0 and sample.match_epoch != _client_match_epoch)
-	if epoch_changed:
-		# Host started a new match (even if unreliable START_MATCH was dropped):
-		# reset interpolation buffer and notify AppMain cleanly.
+	if _client_match_epoch < 0:
 		_client_match_epoch = sample.match_epoch
-		_snapshot_buffer.clear()
-		_render_clock_ready = false
-		_reset_client_sfx_tracker()
-		track_id = sample.track_id
-		governor_index = sample.governor_index
-		net_state = NetState.IN_RACE
-		match_started.emit({
-			"track_id": track_id,
-			"governor_index": governor_index,
-			"laps": target_laps,
-			"match_epoch": _client_match_epoch,
-			"players": _client_lobby_players.duplicate(true),
-		})
-	elif _client_match_epoch < 0:
-		_client_match_epoch = sample.match_epoch
+	else:
+		var epoch_cmp: int = _compare_match_epoch(sample.match_epoch, _client_match_epoch)
+		if epoch_cmp < 0:
+			# Ignore stale delayed snapshot from an older match epoch (e.g. Results keepalive)
+			return false
+		if epoch_cmp > 0:
+			# Host started a newer match (even if unreliable START_MATCH was dropped):
+			# reset interpolation buffer and notify AppMain cleanly.
+			_client_match_epoch = sample.match_epoch
+			_snapshot_buffer.clear()
+			_render_clock_ready = false
+			_reset_client_sfx_tracker()
+			track_id = sample.track_id
+			governor_index = sample.governor_index
+			net_state = NetState.IN_RACE
+			match_started.emit({
+				"track_id": track_id,
+				"governor_index": governor_index,
+				"laps": target_laps,
+				"match_epoch": _client_match_epoch,
+				"players": _client_lobby_players.duplicate(true),
+			})
 
 	if net_state == NetState.LOBBY:
 		net_state = NetState.IN_RACE
@@ -1756,6 +1804,7 @@ func _broadcast_lobby_state() -> void:
 		"governor_index": governor_index,
 		"laps": target_laps,
 		"players": _build_lobby_players_list(),
+		"peer_kart_ids": _build_peer_kart_map(),
 	})
 
 
@@ -1827,9 +1876,21 @@ func _get_sorted_peers() -> Array[PeerRecord]:
 	for pid: Variant in _peers.keys():
 		arr.append(_peers[pid] as PeerRecord)
 	arr.sort_custom(func(a: PeerRecord, b: PeerRecord) -> bool:
-		return a.kart_id < b.kart_id
+		if a.is_host != b.is_host:
+			return a.is_host
+		if a.kart_id != b.kart_id:
+			return a.kart_id < b.kart_id
+		return a.peer_id < b.peer_id
 	)
 	return arr
+
+
+func _compact_lobby_kart_ids() -> void:
+	var sorted_peers: Array[PeerRecord] = _get_sorted_peers()
+	for idx: int in range(sorted_peers.size()):
+		var p: PeerRecord = sorted_peers[idx]
+		p.kart_id = idx
+		p.palette_index = idx % 4
 
 
 func _build_lobby_players_list() -> Array[Dictionary]:
@@ -1839,12 +1900,32 @@ func _build_lobby_players_list() -> Array[Dictionary]:
 	return out
 
 
-func _apply_client_players_list(raw_list: Variant) -> void:
+func _build_peer_kart_map() -> Dictionary:
+	var out: Dictionary = {}
+	for p: PeerRecord in _get_sorted_peers():
+		out[str(p.peer_id)] = p.kart_id
+	return out
+
+
+func _apply_client_players_list(raw_list: Variant, peer_kart_map: Variant = null) -> void:
 	_client_lobby_players.clear()
+	var synced_kart_id: int = -1
 	if raw_list is Array:
 		for entry: Variant in (raw_list as Array):
 			if entry is Dictionary:
-				_client_lobby_players.append((entry as Dictionary).duplicate(true))
+				var d: Dictionary = (entry as Dictionary).duplicate(true)
+				_client_lobby_players.append(d)
+				if local_peer_id >= 0 and int(d.get("peer_id", -1)) == local_peer_id and d.has("kart_id"):
+					synced_kart_id = int(d["kart_id"])
+	if synced_kart_id < 0 and local_peer_id >= 0 and peer_kart_map is Dictionary:
+		var pk_dict: Dictionary = peer_kart_map as Dictionary
+		var pk_str: String = str(local_peer_id)
+		if pk_dict.has(pk_str):
+			synced_kart_id = int(pk_dict[pk_str])
+		elif pk_dict.has(local_peer_id):
+			synced_kart_id = int(pk_dict[local_peer_id])
+	if synced_kart_id >= 0:
+		local_kart_id = synced_kart_id
 
 
 func _find_free_kart_slot() -> int:

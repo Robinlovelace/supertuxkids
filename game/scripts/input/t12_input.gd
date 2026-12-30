@@ -847,15 +847,22 @@ func _prime_slot_aux_governor(slot: PlayerSlot) -> void:
 
 
 ## Hotplug-binds a newly connected controller cleanly to Slot 0 when Slot 0 is
-## currently using KEYBOARD_P1 or TOUCH_TWIN_STICK, priming Aux Ch5 so an unmoved
-## switch cannot override the active lesson/race governor and keeping keyboard fallback.
+## currently using KEYBOARD_P1, TOUCH_TWIN_STICK, NONE, or a disconnected HID slot
+## (device_id < 0), priming Aux Ch5 so an unmoved switch cannot override the active
+## lesson/race governor and keeping keyboard fallback.
 func try_hotplug_bind_primary(device_id: int) -> bool:
 	if device_id < 0 or not _is_device_connected(device_id):
 		return false
 	if slots.is_empty():
 		return false
 	var slot0: PlayerSlot = slots[0]
-	if slot0.preset != Preset.KEYBOARD_P1 and slot0.preset != Preset.TOUCH_TWIN_STICK:
+	var slot0_replaceable: bool = (
+		slot0.preset == Preset.NONE
+		or slot0.preset == Preset.KEYBOARD_P1
+		or slot0.preset == Preset.TOUCH_TWIN_STICK
+		or (_is_hid_preset(slot0.preset) and slot0.device_id < 0)
+	)
+	if not slot0_replaceable:
 		return false
 	if not connected_devices.has(device_id):
 		refresh_devices()
@@ -1268,6 +1275,8 @@ func poll_slot(
 			_poll_keyboard_p2(slot, frame, t_dr, s_dr)
 		Preset.TOUCH_TWIN_STICK:
 			_poll_touch(slot, frame, t_dr, s_dr)
+			if slot_idx == 0 and allow_p1_keyboard_fallback and not _is_preset_assigned_other(Preset.KEYBOARD_P1, 0):
+				_merge_keyboard_p1_fallback(slot, frame, t_dr, s_dr)
 
 	return frame
 

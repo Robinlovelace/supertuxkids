@@ -30,6 +30,7 @@ func _init() -> void:
 	_test_lan_codecs_and_12byte_input_frame()
 	_test_lan_localhost_loopback_end_to_end()
 	_test_round1_lessons_and_lan_regressions()
+	_test_round2_lan_regressions()
 
 	var elapsed_ms: float = float(Time.get_ticks_usec() - start_usec) / 1000.0
 	print("\n=== Summary: %d passed, %d failed (%.1f ms) ===" % [passed, failed, elapsed_ms])
@@ -1293,3 +1294,272 @@ func _test_round1_lessons_and_lan_regressions() -> void:
 
 	cli.leave(false)
 	host.leave(false)
+
+
+# ==============================================================================
+# [11] Round 2 Regressions: LAN Podium Preservation, Kart-ID Compaction & Epoch Ring
+# ==============================================================================
+
+func _test_round2_lan_regressions() -> void:
+	print("\n[11] Round 2 Regressions: LAN Podium Times, Kart-ID Compaction & Modular Match Epoch")
+
+	# 1. R2-QA-01 / R2-CC-01: Client podium preserves authoritative finished/finish_time/best_lap_time/rank/lap
+	#    even on the exact arrival tick when 80 ms interpolation clock lags behind pre-finish samples!
+	var p_cli := LanMultiplayer.new()
+	p_cli.local_kart_id = 1
+	p_cli._client_lobby_players = [
+		{"peer_id": 0, "kart_id": 0, "name": "HostP", "palette_index": 0},
+		{"peer_id": 1, "kart_id": 1, "name": "ClientP", "palette_index": 1},
+	]
+	var hw_p := RaceWorld.new()
+	hw_p.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	hw_p.match_epoch = 1
+
+	# Feed 4 pre-finish RACING snapshots (ticks 100, 102, 104, 106) so _render_host_time_s trails by 80 ms (~4.8 ticks)
+	for t: int in [100, 102, 104, 106]:
+		hw_p.sim_tick = t
+		hw_p.get_kart(0).pos = Vector2(float(t - 100) * 0.5, -9.0)
+		hw_p.get_kart(1).pos = Vector2(float(t - 100) * 0.4 - 2.0, -9.0)
+		hw_p.get_kart(0).lap = 3
+		hw_p.get_kart(1).lap = 3
+		hw_p.get_kart(0).rank = 1
+		hw_p.get_kart(1).rank = 2
+		p_cli._handle_client_snapshot_packet(hw_p.pack_snapshot())
+	p_cli._render_host_time_s = 102.0 * SimConstants.FIXED_DT  # Explicitly 80+ ms behind newest (108/110)
+
+	# Sub-case A: Kart 0 finishes while race is STILL RACING (Kart 1 still driving)
+	hw_p.sim_tick = 108
+	hw_p.get_kart(0).pos = Vector2(5.0, -9.0)
+	hw_p.get_kart(0).finished = true
+	hw_p.get_kart(0).finish_time = 31.25
+	hw_p.get_kart(0).best_lap_time = 10.15
+	hw_p.get_kart(0).lap = 4
+	hw_p.get_kart(0).rank = 1
+	hw_p.get_kart(0).lap_timer = 0.0
+	hw_p.get_kart(1).pos = Vector2(2.0, -9.0)
+	p_cli._handle_client_snapshot_packet(hw_p.pack_snapshot())
+
+	var cw_p := RaceWorld.new()
+	p_cli.apply_interpolated_to_world(cw_p)
+	var mid_k0: KartPhysics.KartState = cw_p.get_kart(0)
+	var mid_k1: KartPhysics.KartState = cw_p.get_kart(1)
+	_expect(
+		cw_p.race_state == SimConstants.RaceState.RACING
+		and mid_k0.finished
+		and absf(mid_k0.finish_time - 31.25) < 0.02
+		and absf(mid_k0.best_lap_time - 10.15) < 0.02
+		and mid_k0.lap == 4
+		and mid_k0.rank == 1
+		and not mid_k1.finished
+		and mid_k1.pos.x < 1.5,
+		"Mid-race kart finish preserves authoritative finished/finish_time while unfinished karts interpolate (R2-QA-01)",
+		"k0_fin=%s t=%.2f best=%.2f lap=%d k1_x=%.2f" % [
+			str(mid_k0.finished), mid_k0.finish_time, mid_k0.best_lap_time, mid_k0.lap, mid_k1.pos.x
+		]
+	)
+
+	# Sub-case B: Final finisher (Kart 1) crosses line -> race_state == FINISHED arrives while interp clock is still at tick 102!
+	hw_p.sim_tick = 110
+	hw_p.race_state = SimConstants.RaceState.FINISHED
+	hw_p.get_kart(1).pos = Vector2(4.2, -9.0)
+	hw_p.get_kart(1).finished = true
+	hw_p.get_kart(1).finish_time = 33.80
+	hw_p.get_kart(1).best_lap_time = 11.40
+	hw_p.get_kart(1).lap = 4
+	hw_p.get_kart(1).rank = 2
+	hw_p.get_kart(1).lap_timer = 0.0
+	p_cli._handle_client_snapshot_packet(hw_p.pack_snapshot())
+	p_cli.apply_interpolated_to_world(cw_p)
+
+	var fin_k0: KartPhysics.KartState = cw_p.get_kart(0)
+	var fin_k1: KartPhysics.KartState = cw_p.get_kart(1)
+	var standings: Array[KartPhysics.KartState] = cw_p.get_standings()
+	_expect(
+		cw_p.race_state == SimConstants.RaceState.FINISHED
+		and fin_k0.finished and fin_k1.finished
+		and absf(fin_k0.finish_time - 31.25) < 0.02
+		and absf(fin_k1.finish_time - 33.80) < 0.02
+		and absf(fin_k1.best_lap_time - 11.40) < 0.02
+		and fin_k1.lap == 4
+		and fin_k1.rank == 2
+		and fin_k1.pos.distance_to(Vector2(4.2, -9.0)) < 0.05
+		and fin_k1.control_type == SimConstants.ControlType.HUMAN
+		and fin_k1.display_name == "ClientP"
+		and standings.size() == 2 and standings[0].kart_id == 0 and standings[1].kart_id == 1,
+		"FINISHED snapshot snaps client podium karts cleanly without 80 ms overwrite (R2-QA-01 / R2-CC-01)",
+		"k0=(%s,%.2f) k1=(%s,%.2f,best=%.2f,lap=%d,pos=%s)" % [
+			str(fin_k0.finished), fin_k0.finish_time, str(fin_k1.finished),
+			fin_k1.finish_time, fin_k1.best_lap_time, fin_k1.lap, str(fin_k1.pos)
+		]
+	)
+
+	# 2. R2-CC-03: Peer kart_id compaction syncs on LOBBY_STATE (peer leaves in lobby) AND START_MATCH (peer drops mid-race before rematch)
+	var port_r2: int = TEST_GAME_PORT + 30
+	var disc_r2: int = TEST_DISCOVERY_PORT + 30
+	var h2 := LanMultiplayer.new()
+	var c1 := LanMultiplayer.new()
+	var c2 := LanMultiplayer.new()
+	h2.start_host("CompHost", "backyard_oval", SimConstants.GovernorLevel.CRUISER, 2, port_r2, disc_r2, "6241")
+	h2.set_broadcast_target("127.0.0.1")
+
+	c1.join_room("127.0.0.1", port_r2, "PeerOne", "6241")
+	for _i: int in range(20):
+		h2.poll(SimConstants.FIXED_DT)
+		c1.poll(SimConstants.FIXED_DT)
+		if c1.net_state == LanMultiplayer.NetState.LOBBY:
+			break
+		OS.delay_msec(1)
+	c2.join_room("127.0.0.1", port_r2, "PeerTwo", "6241")
+	for _i: int in range(20):
+		h2.poll(SimConstants.FIXED_DT)
+		c1.poll(SimConstants.FIXED_DT)
+		c2.poll(SimConstants.FIXED_DT)
+		if c2.net_state == LanMultiplayer.NetState.LOBBY:
+			break
+		OS.delay_msec(1)
+	var init_ids_ok: bool = (c1.local_kart_id == 1 and c2.local_kart_id == 2)
+
+	# Sub-case A: Peer 1 leaves in LOBBY -> LOBBY_STATE immediately compacts Peer 2 from kart 2 -> kart 1!
+	c1.leave(true)
+	for _i: int in range(20):
+		h2.poll(SimConstants.FIXED_DT)
+		c2.poll(SimConstants.FIXED_DT)
+		if c2.local_kart_id == 1:
+			break
+		OS.delay_msec(1)
+	var compacted_in_lobby: bool = (c2.local_kart_id == 1)
+
+	var hw2 := RaceWorld.new()
+	var cw2 := RaceWorld.new()
+	h2.host_start_match(hw2, false)
+	for _i: int in range(20):
+		h2.poll(SimConstants.FIXED_DT, hw2)
+		h2.host_step_world(hw2, KartPhysics.KartInput.new(), SimConstants.FIXED_DT)
+		c2.poll(SimConstants.FIXED_DT, cw2)
+		if cw2.karts.size() == 2 and c2.get_snapshot_buffer_size() >= 1:
+			break
+		OS.delay_msec(1)
+	var post_start_human_ok: bool = (
+		cw2.karts.size() == 2
+		and cw2.get_kart(1).control_type == SimConstants.ControlType.HUMAN
+		and cw2.get_kart(1).display_name == "PeerTwo"
+		and cw2.get_kart(0).control_type == SimConstants.ControlType.REMOTE
+	)
+	_expect(
+		init_ids_ok and compacted_in_lobby and post_start_human_ok,
+		"Peer 1 leaving in LOBBY compacts Peer 2 local_kart_id 2 -> 1 via LOBBY_STATE & matches HUMAN kart (R2-CC-03)",
+		"init=%s lobby_kid=%d human_ok=%s" % [str(init_ids_ok), c2.local_kart_id, str(post_start_human_ok)]
+	)
+
+	# Sub-case B: Peer 3 joins after returning to lobby, Race 1 starts (PeerTwo=1, PeerThree=2),
+	#             PeerTwo drops mid-race -> host starts Race 2 rematch directly -> START_MATCH compacts PeerThree 2 -> 1!
+	h2.host_return_to_lobby()
+	var c3 := LanMultiplayer.new()
+	c3.join_room("127.0.0.1", port_r2, "PeerThree", "6241")
+	for _i: int in range(20):
+		h2.poll(SimConstants.FIXED_DT)
+		c2.poll(SimConstants.FIXED_DT)
+		c3.poll(SimConstants.FIXED_DT)
+		if c3.net_state == LanMultiplayer.NetState.LOBBY:
+			break
+		OS.delay_msec(1)
+	var c3_initial_kid: int = c3.local_kart_id
+	h2.host_start_match(hw2, false)
+	for _i: int in range(15):
+		h2.poll(SimConstants.FIXED_DT, hw2)
+		c2.poll(SimConstants.FIXED_DT)
+		c3.poll(SimConstants.FIXED_DT)
+		OS.delay_msec(1)
+	# PeerTwo drops mid-race (kart 1 converts to AI; PeerThree keeps kart 2 during Race 1)
+	c2.leave(true)
+	for _i: int in range(15):
+		h2.poll(SimConstants.FIXED_DT, hw2)
+		c3.poll(SimConstants.FIXED_DT)
+		OS.delay_msec(1)
+	var c3_midrace_kid: int = c3.local_kart_id
+	# Host triggers rematch directly via host_start_match() -> START_MATCH compacts PeerThree 2 -> 1!
+	h2.host_start_match(hw2, false)
+	for _i: int in range(20):
+		h2.poll(SimConstants.FIXED_DT, hw2)
+		c3.poll(SimConstants.FIXED_DT)
+		if c3.local_kart_id == 1:
+			break
+		OS.delay_msec(1)
+	_expect(
+		c3_initial_kid == 2 and c3_midrace_kid == 2 and c3.local_kart_id == 1,
+		"Mid-race peer drop followed by rematch START_MATCH compacts remaining peer local_kart_id 2 -> 1 (R2-CC-03)",
+		"init=%d mid=%d rematch=%d" % [c3_initial_kid, c3_midrace_kid, c3.local_kart_id]
+	)
+	c3.leave(false)
+	c2.leave(false)
+	c1.leave(false)
+	h2.leave(false)
+
+	# 3. R2-CC-05: Forward-only modular match_epoch ring (1..255) ignores delayed older-epoch packets
+	var ep_cli := LanMultiplayer.new()
+	var ep_signals: Array[int] = []
+	ep_cli.match_started.connect(func(c: Dictionary) -> void:
+		ep_signals.append(int(c.get("match_epoch", -1)))
+	)
+	var w_ep := RaceWorld.new()
+	w_ep.setup_quick_race("backyard_oval", 2, 0, 2, false)
+
+	# Race 2 starts on epoch 2 (tick 10)
+	w_ep.match_epoch = 2
+	w_ep.sim_tick = 10
+	w_ep.race_state = SimConstants.RaceState.RACING
+	var acc_ep2: bool = ep_cli._handle_client_snapshot_packet(w_ep.pack_snapshot())
+
+	# Delayed Race 1 FINISHED keepalive (epoch 1, tick 500) arrives late -> MUST BE DROPPED!
+	var w_stale := RaceWorld.new()
+	w_stale.setup_quick_race("backyard_oval", 2, 0, 2, false)
+	w_stale.match_epoch = 1
+	w_stale.sim_tick = 500
+	w_stale.race_state = SimConstants.RaceState.FINISHED
+	var rej_stale_ep1: bool = not ep_cli._handle_client_snapshot_packet(w_stale.pack_snapshot())
+	var stayed_ep2: bool = (
+		ep_cli._client_match_epoch == 2
+		and ep_cli.get_snapshot_buffer_size() == 1
+		and ep_signals.is_empty()
+		and ep_cli._snapshot_buffer[0].race_state == int(SimConstants.RaceState.RACING)
+	)
+
+	# Also verify stale START_MATCH control message from epoch 1 is ignored while on epoch 2
+	ep_cli._handle_client_ctrl_packet({
+		"type": "START_MATCH",
+		"match_epoch": 1,
+		"track_id": "sunny_park",
+		"governor_index": 1,
+		"laps": 3,
+		"players": [],
+	})
+	var ctrl_stale_ignored: bool = (ep_cli._client_match_epoch == 2 and ep_cli.get_snapshot_buffer_size() == 1 and ep_signals.is_empty())
+
+	# Wraparound forward: 255 -> 1 accepted (diff = 1 <= 127), then delayed 255 rejected (diff = 254 > 127)
+	ep_cli._client_match_epoch = 255
+	ep_cli._snapshot_buffer.clear()
+	w_ep.match_epoch = 1
+	w_ep.sim_tick = 3
+	var acc_wrap_fwd: bool = ep_cli._handle_client_snapshot_packet(w_ep.pack_snapshot())
+	w_stale.match_epoch = 255
+	w_stale.sim_tick = 900
+	var rej_wrap_stale: bool = not ep_cli._handle_client_snapshot_packet(w_stale.pack_snapshot())
+
+	# Exact half-ring boundary checks: diff=127 forward (+1), diff=128 stale (-1)
+	var cmp_127: int = LanMultiplayer._compare_match_epoch(128, 1)
+	var cmp_128: int = LanMultiplayer._compare_match_epoch(129, 1)
+	var cmp_wrap_fwd: int = LanMultiplayer._compare_match_epoch(1, 255)
+	var cmp_wrap_back: int = LanMultiplayer._compare_match_epoch(255, 1)
+
+	_expect(
+		acc_ep2 and rej_stale_ep1 and stayed_ep2 and ctrl_stale_ignored
+		and acc_wrap_fwd and ep_cli._client_match_epoch == 1 and ep_signals == [1]
+		and rej_wrap_stale
+		and cmp_127 == 1 and cmp_128 == -1 and cmp_wrap_fwd == 1 and cmp_wrap_back == -1,
+		"Forward-only modular match_epoch ring (1..255) accepts forward wrap and drops stale epochs (R2-CC-05)",
+		"stale=%s stayed=%s ctrl=%s wrap_fwd=%s wrap_rej=%s sigs=%s cmps=[%d,%d,%d,%d]" % [
+			str(rej_stale_ep1), str(stayed_ep2), str(ctrl_stale_ignored),
+			str(acc_wrap_fwd), str(rej_wrap_stale), str(ep_signals),
+			cmp_127, cmp_128, cmp_wrap_fwd, cmp_wrap_back
+		]
+	)
