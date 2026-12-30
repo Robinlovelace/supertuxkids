@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <clipPath id="badgeClip">
+      <rect x="6" y="6" width="116" height="116" rx="24"/>
+    </clipPath>
+    <linearGradient id="bgSkyGrass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e90ff"/>
+      <stop offset="56%" stop-color="#76d4ff"/>
+      <stop offset="60%" stop-color="#52c44e"/>
+      <stop offset="100%" stop-color="#2f9e44"/>
+    </linearGradient>
+    <linearGradient id="tuxHead" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2a3648"/>
+      <stop offset="55%" stop-color="#151c27"/>
+      <stop offset="100%" stop-color="#0d121a"/>
+    </linearGradient>
+    <linearGradient id="beakGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffb703"/>
+      <stop offset="100%" stop-color="#fb7100"/>
+    </linearGradient>
+    <linearGradient id="kartRed" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff4d3d"/>
+      <stop offset="100%" stop-color="#c9182b"/>
+    </linearGradient>
+    <linearGradient id="starGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fff275"/>
+      <stop offset="100%" stop-color="#ff9f0a"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Cheerful rounded badge background -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bgSkyGrass)"/>
+
+  <!-- Clipped background track ribbon & sunny sky highlights -->
+  <g clip-path="url(#badgeClip)">
+    <ellipse cx="26" cy="24" rx="14" ry="8" fill="#ffffff" opacity="0.32"/>
+    <ellipse cx="38" cy="22" rx="10" ry="6" fill="#ffffff" opacity="0.28"/>
+    <path d="M 4 86 Q 64 70 124 86 L 124 114 Q 64 98 4 114 Z" fill="#2b3340"/>
+    <path d="M 10 95 Q 64 81 118 95" fill="none" stroke="#ffd84d" stroke-width="2.8" stroke-dasharray="8 6" stroke-linecap="round"/>
+  </g>
+
+  <!-- Crisp outer badge border -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="none" stroke="#ffffff" stroke-width="4"/>
+
+  <!-- Golden Turbo Star accent -->
+  <polygon points="103,14 106,21 114,22 108,27 110,35 103,31 96,35 98,27 92,22 100,21" fill="url(#starGrad)" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/>
+
+  <!-- Chunky RC Kart Tyres -->
+  <rect x="17" y="70" width="15" height="26" rx="6" fill="#1a212e" stroke="#475569" stroke-width="2"/>
+  <rect x="96" y="70" width="15" height="26" rx="6" fill="#1a212e" stroke="#475569" stroke-width="2"/>
+  <line x1="20" y1="77" x2="29" y2="77" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+  <line x1="20" y1="84" x2="29" y2="84" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+  <line x1="99" y1="77" x2="108" y2="77" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+  <line x1="99" y1="84" x2="108" y2="84" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Tux Flippers & Plump Penguin Torso seated in cockpit -->
+  <ellipse cx="38" cy="61" rx="7.5" ry="12" transform="rotate(-24 38 61)" fill="#151c27" stroke="#334155" stroke-width="1.4"/>
+  <ellipse cx="90" cy="61" rx="7.5" ry="12" transform="rotate(24 90 61)" fill="#151c27" stroke="#334155" stroke-width="1.4"/>
+  <ellipse cx="64" cy="62" rx="22" ry="16" fill="#151c27"/>
+  <ellipse cx="64" cy="64" rx="14.5" ry="11.5" fill="#f8fafc"/>
+
+  <!-- Little Kart Chassis & Cowling -->
+  <path d="M 28 75 Q 28 63 42 63 L 86 63 Q 100 63 100 75 L 102 89 Q 102 99 90 99 L 38 99 Q 26 99 26 89 Z" fill="url(#kartRed)" stroke="#ffffff" stroke-width="2.5"/>
+  <rect x="57" y="64.5" width="14" height="33" rx="5" fill="#ffd93d"/>
+  <!-- Steering wheel rim -->
+  <path d="M 48 67 Q 64 58 80 67" fill="none" stroke="#1e293b" stroke-width="4" stroke-linecap="round"/>
+  <!-- Bright Headlights -->
+  <circle cx="39" cy="80" r="6" fill="#fffde7" stroke="#f59e0b" stroke-width="2"/>
+  <circle cx="89" cy="80" r="6" fill="#fffde7" stroke="#f59e0b" stroke-width="2"/>
+  <circle cx="37.5" cy="78.5" r="1.8" fill="#ffffff"/>
+  <circle cx="87.5" cy="78.5" r="1.8" fill="#ffffff"/>
+
+  <!-- Adorable Tux the Penguin Head -->
+  <path d="M 59 19 Q 63 11 67 17 Q 71 12 72 19 Z" fill="#1a2332"/>
+  <ellipse cx="64" cy="39" rx="23" ry="20.5" fill="url(#tuxHead)" stroke="#0f172a" stroke-width="1.2"/>
+  <!-- Glossy crown sheen -->
+  <path d="M 50 25 Q 64 20 78 25" fill="none" stroke="#475569" stroke-width="2.2" stroke-linecap="round" opacity="0.7"/>
+
+  <!-- Snowy white lower cheeks / face mask -->
+  <ellipse cx="54" cy="47" rx="10.5" ry="8.5" fill="#ffffff"/>
+  <ellipse cx="74" cy="47" rx="10.5" ry="8.5" fill="#ffffff"/>
+  <ellipse cx="64" cy="50" rx="13.5" ry="7.5" fill="#ffffff"/>
+  <!-- Rosy cheerful cheeks -->
+  <ellipse cx="46" cy="49" rx="3.2" ry="1.8" fill="#ff8fa3" opacity="0.65"/>
+  <ellipse cx="82" cy="49" rx="3.2" ry="1.8" fill="#ff8fa3" opacity="0.65"/>
+
+  <!-- Red Racing Goggles with icy reflective lenses & bright eyes -->
+  <rect x="39" y="32" width="50" height="8" rx="4" fill="#8c1520"/>
+  <rect x="59" y="33" width="10" height="6" rx="2" fill="#d90429"/>
+  <circle cx="52" cy="36" r="10.5" fill="#ef233c" stroke="#ffffff" stroke-width="1.8"/>
+  <circle cx="76" cy="36" r="10.5" fill="#ef233c" stroke="#ffffff" stroke-width="1.8"/>
+  <circle cx="52" cy="36" r="7.5" fill="#d8f6ff"/>
+  <circle cx="76" cy="36" r="7.5" fill="#d8f6ff"/>
+  <!-- Friendly eyes visible through goggles -->
+  <circle cx="53.5" cy="36.5" r="3.4" fill="#0f172a"/>
+  <circle cx="74.5" cy="36.5" r="3.4" fill="#0f172a"/>
+  <circle cx="54.7" cy="35.1" r="1.25" fill="#ffffff"/>
+  <circle cx="75.7" cy="35.1" r="1.25" fill="#ffffff"/>
+  <!-- Goggle glare streaks -->
+  <path d="M 46.8 33.2 L 50.6 30.2" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.9"/>
+  <path d="M 70.8 33.2 L 74.6 30.2" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.9"/>
+
+  <!-- Bright Orange Tux Beak -->
+  <path d="M 55 49 Q 64 58.5 73 49 Q 64 53 55 49 Z" fill="#e85d04"/>
+  <path d="M 53 47.5 Q 64 39.5 75 47.5 Q 64 55.5 53 47.5 Z" fill="url(#beakGrad)" stroke="#d9480f" stroke-width="1.2" stroke-linejoin="round"/>
+  <ellipse cx="64" cy="45.2" rx="4.6" ry="1.8" fill="#ffd166" opacity="0.88"/>
+
+  <!-- Bold STK Badge Pill (crisp vector paths for zero missing font glyphs) -->
+  <rect x="33" y="94" width="62" height="24" rx="12" fill="#0f172a" stroke="#ffd43b" stroke-width="2.6"/>
+  <!-- Letter S -->
+  <path d="M 52.8 102.2 C 52.2 100.2 44.6 100.2 44.6 103.3 C 44.6 106.3 53.2 105.7 53.2 109.1 C 53.2 112.2 44.6 112.2 44.1 110.0" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Letter T -->
+  <path d="M 58.8 101.0 L 69.2 101.0 M 64.0 101.0 L 64.0 111.5" fill="none" stroke="#ffd43b" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Letter K -->
+  <path d="M 74.8 101.0 L 74.8 111.5 M 83.4 101.0 L 75.4 106.3 L 83.8 111.5" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

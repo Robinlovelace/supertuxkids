@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      var saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (e) {}
+  </script>
+  <title>Super Tux Kids (STK) - Learn Real RC Driving and Race with Tux!</title>
+  <meta name="description" content="Super Tux Kids (STK) is a free, open-source kid-friendly RC car controller trainer and party kart racer inspired by SuperTuxKart. Available for Linux, Windows, macOS, and Android.">
+  <meta property="og:title" content="Super Tux Kids (STK) - Learn Real RC Driving and Race with Tux!">
+  <meta property="og:description" content="Master stationary-stand RC car steering with Tux across 6 gentle lessons, 4 daylight tracks, and 1-4 player local or Wi-Fi LAN races.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://robinlovelace.github.io/supertuxkids/">
+  <meta property="og:image" content="https://robinlovelace.github.io/supertuxkids/assets/og-preview.png">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon.png" sizes="64x64" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" id="top">
+        <img src="assets/icon.svg" alt="" width="40" height="40" class="brand-icon">
+        <span class="brand-name">Super Tux Kids</span>
+        <span class="stk-badge" aria-hidden="true">STK</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <ul class="nav-list" role="list">
+          <li><a href="#why-rc">RC Driving</a></li>
+          <li><a href="#rc-school">RC School</a></li>
+          <li><a href="#downloads">Downloads</a></li>
+          <li><a href="#supertuxkart">SuperTuxKart</a></li>
+          <li><a href="#engine-spikes">Engine Spikes</a></li>
+        </ul>
+      </nav>
+
+      <button type="button" id="theme-toggle" class="theme-toggle">
+        <span class="theme-option theme-to-dark">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+          </svg>
+          <span class="theme-label">Dark</span>
+          <span class="visually-hidden">Switch to dark theme</span>
+        </span>
+        <span class="theme-option theme-to-light">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <span class="theme-label">Light</span>
+          <span class="visually-hidden">Switch to light theme</span>
+        </span>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">
+            <img src="assets/icon.svg" alt="Super Tux Kids logo featuring Tux the penguin in a red kart" width="64" height="64" class="hero-icon">
+            <div>
+              <p class="release-pill">v0.1.0 Free &amp; Open Source - MIT</p>
+              <h1 id="main-content" tabindex="-1">Super Tux Kids <span class="stk-badge stk-badge-lg">STK</span></h1>
+            </div>
+          </div>
+
+          <p class="hero-tagline">Learn real RC driving and race with Tux!</p>
+          <p class="hero-summary">
+            A calm, cheerful radio-control trainer and party kart racer inspired by SuperTuxKart. Build natural steering muscle memory from a real driver's stand, then race 1-4 players on one screen or over home Wi-Fi LAN.
+          </p>
+
+          <div class="cta-row">
+            <a href="#downloads" class="btn btn-primary">Download v0.1.0</a>
+            <a href="https://github.com/Robinlovelace/supertuxkids" class="btn btn-secondary">GitHub Repo</a>
+            <a href="https://supertuxkart.net/" class="btn btn-warm">Original SuperTuxKart</a>
+          </div>
+
+          <ul class="hero-facts" role="list">
+            <li><strong>4</strong> platforms (Linux, Windows, macOS, Android)</li>
+            <li><strong>6</strong> guided Tux RC School lessons</li>
+            <li><strong>1-4P</strong> shared-screen &amp; zero-server Wi-Fi LAN</li>
+            <li><strong>100%</strong> procedural 3D art in Godot 4.8</li>
+          </ul>
+        </div>
+
+        <div class="hero-showcase">
+          <figure class="showcase-stage">
+            <button type="button" id="stage-zoom-btn" class="stage-zoom-btn" aria-label="Open full-size screenshot preview">
+              <img
+                id="hero-image"
+                src="assets/01-title.webp"
+                alt="Super Tux Kids title screen showing Tux, STK badge, Tux RC School, Quick Race, 2-4P Party Race, LAN Wi-Fi Play, and T12 Controller Setup over the Backyard Oval"
+                width="1280"
+                height="720"
+                fetchpriority="high"
+                decoding="async">
+              <span class="zoom-chip" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="7"/>
+                  <path d="M21 21l-4.35-4.35M11 8v6M8 11h6"/>
+                </svg>
+                Zoom
+              </span>
+            </button>
+            <figcaption class="stage-caption">
+              <span class="stage-caption-text">
+                <strong id="hero-title">Title Screen</strong>
+                <span id="hero-desc">Backyard Oval overview with Tux RC School, 2-4P Party Race, LAN Wi-Fi, and T12 setup.</span>
+              </span>
+              <span id="hero-counter" class="stage-counter">1 / 9</span>
+            </figcaption>
+          </figure>
+
+          <ul class="thumb-strip" role="list" aria-label="Game screenshots">
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="true"
+                data-full="assets/01-title.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="Title Screen"
+                data-desc="Backyard Oval overview with Tux RC School, 2-4P Party Race, LAN Wi-Fi, and T12 setup."
+                data-alt="Super Tux Kids title screen showing Tux, STK badge, Tux RC School, Quick Race, 2-4P Party Race, LAN Wi-Fi Play, and T12 Controller Setup over the Backyard Oval">
+                <img src="assets/01-title-thumb.webp" alt="" width="480" height="270" decoding="async">
+                <span>Title</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/09-first-person.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="First-Person FPV Cockpit"
+                data-desc="Bonnet camera view on Sunny Park Courtyard with Turbo Star pickup and live dual-stick T12 gimbals."
+                data-alt="First-person cockpit view on Sunny Park Courtyard passing beneath the STK start gantry with Turbo Star pickup and live T12 gimbal gauges">
+                <img src="assets/09-first-person-thumb.webp" alt="" width="480" height="270" decoding="async">
+                <span>First Person</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/03-lesson3-flip.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="Lesson 3: The Flip!"
+                data-desc="Car driving toward the stand triggers the orientation-flip cue, Blue/Orange ground arcs, and golden ghost stick."
+                data-alt="Lesson 3 The Flip overhead view showing the TOWARD - FLIP banner, staggered foam gates, Blue and Orange car-relative ground arcs, and golden steering ghost ring">
+                <img src="assets/03-lesson3-flip-thumb.webp" alt="" width="480" height="270" decoding="async">
+                <span>The Flip!</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/06-race-4p-powerups.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="4-Player Power-Up Race"
+                data-desc="Tux, Penny, Wilber, and Puffy racing on Backyard Figure-8 with Bubble Shield, Turbo Star, Magnet, and Confetti."
+                data-alt="Four-player shared-screen race on Backyard Figure-8 featuring Tux, Penny, Wilber, and Puffy with Bubble Shield, Turbo Star, Friendly Magnet, and Confetti Slow active">
+                <img src="assets/06-race-4p-powerups-thumb.webp" alt="" width="480" height="270" decoding="async">
+                <span>4P Race</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/07-lesson5-parking.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="Lesson 5: Cone Slalom & Garage"
+                data-desc="Weave gently around soft foam cones, then drive or reverse cleanly into the painted blue driveway bay."
+                data-alt="Lesson 5 Cone Slalom and Garage showing Tux parking into the blue driveway bay after weaving past five green soft cones">
+                <img src="assets/07-lesson5-parking-thumb.webp" alt="" width="480" height="270" decoding="async">
+                <span>Parking</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/04-track2-sunny-park.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="Sunny Park Courtyard"
+                data-desc="Elevated Driver's Stand camera gently pans across tiled plazas, a central fountain, and boost pads."
+                data-alt="Sunny Park Courtyard viewed from the Elevated Driver's Stand showing three karts crossing boost arrows beside a tiled plaza and blue fountain">
+                <img src="assets/04-track2-sunny-park-thumb.webp" alt="" width="480" height="270" decoding="async" loading="lazy">
+                <span>Sunny Park</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/05-track3-toyroom.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="Toyroom Circuit"
+                data-desc="Wooden floor circuit lined with colourful brick barriers, checkered tabletop section, and 70% Club speed."
+                data-alt="Toyroom Circuit overhead view on warm wooden planks with colourful brick rails, checkered floor section, and four karts racing at 70 percent Club speed">
+                <img src="assets/05-track3-toyroom-thumb.webp" alt="" width="480" height="270" decoding="async" loading="lazy">
+                <span>Toyroom</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/08-android-touch-hud.webp"
+                data-width="1600"
+                data-height="720"
+                data-title="Android Multi-Touch HUD"
+                data-desc="Widescreen 20:9 layout with simultaneous twin-stick thumb gimbals, Blue/Orange steering guides, and Power-Up button."
+                data-alt="Android 20 to 9 widescreen view on Sunny Park Courtyard showing landscape dual-thumb touch gimbals and a large Turbo Star tap button">
+                <img src="assets/08-android-touch-hud-thumb.webp" alt="" width="480" height="216" decoding="async" loading="lazy">
+                <span>Android HUD</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="thumb-btn"
+                aria-pressed="false"
+                data-full="assets/02-lesson1-straight.webp"
+                data-width="1280"
+                data-height="720"
+                data-title="Lesson 1: Straight & Stop"
+                data-desc="Feather throttle smoothly at 25% Training Turtle speed and stop cleanly inside three glowing green pads."
+                data-alt="Lesson 1 Straight and Stop overhead view showing three glowing green stopping pads, 25 percent Turtle cap, and golden throttle ghost ring">
+                <img src="assets/02-lesson1-straight-thumb.webp" alt="" width="480" height="270" decoding="async" loading="lazy">
+                <span>Lesson 1</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Why Super Tux Kids? -->
+    <section id="why-rc" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">The Real RC Driving Problem</p>
+          <h2>Why stationary-stand RC driving trips up beginners</h2>
+          <p class="section-lead">
+            Standard kart racers lock the camera behind your bumper, so pushing right always moves your kart right on screen. Real radio-control cars are driven from a fixed driver's stand. Steering is always car-relative, never screen-relative.
+          </p>
+        </div>
+
+        <div class="flip-explainer">
+          <div class="flip-copy">
+            <h3>Master the orientation flip without crashes</h3>
+            <p>
+              When an RC car drives away from you, pushing the steering stick right turns it toward the right side of the road. The moment the car turns around and heads back toward your feet, steering car-right still turns toward its own right wheel, which moves it to the <strong>left</strong> side of the screen.
+            </p>
+            <p>
+              Super Tux Kids makes that flip visual and gentle. Bright white headlights mark the nose, colour-coded ground arcs match the Blue (car-left) and Orange (car-right) halves of the steering gimbal, and soft foam walls bounce cleanly with zero wall snagging. As confidence grows, those ground arcs fade away automatically until kids steer purely by the headlights.
+            </p>
+            <div class="colour-legend">
+              <span class="legend-chip chip-blue">Blue = Car-Left</span>
+              <span class="legend-chip chip-orange">Orange = Car-Right</span>
+              <span class="legend-chip chip-red">TOWARD = Screen Flip</span>
+            </div>
+          </div>
+
+          <figure class="flip-diagram-card">
+            <svg role="img" viewBox="0 0 560 320" class="flip-svg">
+              <title>Diagram comparing an RC car driving away from the driver's stand versus driving toward the driver's stand, showing how Blue car-left and Orange car-right swap sides on screen</title>
+              <!-- Meadow & track surface -->
+              <rect x="0" y="0" width="560" height="320" rx="18" fill="#4aa94a"/>
+              <rect x="28" y="24" width="504" height="224" rx="22" fill="#2d3748" stroke="#f8fafc" stroke-width="4"/>
+              <line x1="280" y1="32" x2="280" y2="240" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8 8"/>
+
+              <!-- Left side: AWAY -->
+              <rect x="52" y="38" width="204" height="30" rx="15" fill="#166534"/>
+              <text x="154" y="58" text-anchor="middle" fill="#ffffff" font-family="system-ui, sans-serif" font-size="13" font-weight="700">DRIVING AWAY</text>
+
+              <!-- Headlight beams pointing UP -->
+              <polygon points="140,126 122,82 152,82" fill="#fef08a" opacity="0.45"/>
+              <polygon points="168,126 156,82 186,82" fill="#fef08a" opacity="0.45"/>
+              <!-- Away Kart -->
+              <rect x="134" y="122" width="40" height="62" rx="11" fill="#e11d48" stroke="#ffffff" stroke-width="2.5"/>
+              <rect x="148" y="124" width="12" height="58" rx="4" fill="#facc15"/>
+              <circle cx="143" cy="127" r="4" fill="#fef9c3"/>
+              <circle cx="165" cy="127" r="4" fill="#fef9c3"/>
+              <circle cx="154" cy="154" r="10" fill="#111827"/>
+              <circle cx="154" cy="151" r="4.5" fill="#f97316"/>
+
+              <!-- Blue (left) & Orange (right) arrows for AWAY -->
+              <path d="M 130 144 Q 100 132 88 108" fill="none" stroke="#38bdf8" stroke-width="6" stroke-linecap="round"/>
+              <polygon points="82,113 84,96 98,107" fill="#38bdf8"/>
+              <text x="86" y="176" text-anchor="middle" fill="#bae6fd" font-family="system-ui, sans-serif" font-size="12" font-weight="700">Blue (L)</text>
+              <text x="86" y="191" text-anchor="middle" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Screen Left</text>
+
+              <path d="M 178 144 Q 208 132 220 108" fill="none" stroke="#fb923c" stroke-width="6" stroke-linecap="round"/>
+              <polygon points="226,113 224,96 210,107" fill="#fb923c"/>
+              <text x="222" y="176" text-anchor="middle" fill="#fed7aa" font-family="system-ui, sans-serif" font-size="12" font-weight="700">Orange (R)</text>
+              <text x="222" y="191" text-anchor="middle" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="11">Screen Right</text>
+
+              <!-- Right side: TOWARD - FLIP! -->
+              <rect x="304" y="38" width="204" height="30" rx="15" fill="#dc2626"/>
+              <text x="406" y="58" text-anchor="middle" fill="#ffffff" font-family="system-ui, sans-serif" font-size="13" font-weight="700">TOWARD YOU - FLIP!</text>
+
+              <!-- Headlight beams pointing DOWN -->
+              <polygon points="392,184 374,228 404,228" fill="#fef08a" opacity="0.55"/>
+              <polygon points="420,184 408,228 438,228" fill="#fef08a" opacity="0.55"/>
+              <!-- Toward Kart -->
+              <rect x="386" y="122" width="40" height="62" rx="11" fill="#e11d48" stroke="#ffffff" stroke-width="2.5"/>
+              <rect x="400" y="124" width="12" height="58" rx="4" fill="#facc15"/>
+              <circle cx="395" cy="179" r="4" fill="#fef9c3"/>
+              <circle cx="417" cy="179" r="4" fill="#fef9c3"/>
+              <circle cx="406" cy="152" r="10" fill="#111827"/>
+              <circle cx="406" cy="156" r="4.5" fill="#f97316"/>
+
+              <!-- Orange (car-right = screen LEFT) & Blue (car-left = screen RIGHT) -->
+              <path d="M 382 162 Q 352 174 340 198" fill="none" stroke="#fb923c" stroke-width="6" stroke-linecap="round"/>
+              <polygon points="334,193 336,210 350,199" fill="#fb923c"/>
+              <text x="338" y="122" text-anchor="middle" fill="#fed7aa" font-family="system-ui, sans-serif" font-size="12" font-weight="700">Orange (R)</text>
+              <text x="338" y="137" text-anchor="middle" fill="#fde68a" font-family="system-ui, sans-serif" font-size="11" font-weight="700">Screen Left!</text>
+
+              <path d="M 430 162 Q 460 174 472 198" fill="none" stroke="#38bdf8" stroke-width="6" stroke-linecap="round"/>
+              <polygon points="478,193 476,210 462,199" fill="#38bdf8"/>
+              <text x="474" y="122" text-anchor="middle" fill="#bae6fd" font-family="system-ui, sans-serif" font-size="12" font-weight="700">Blue (L)</text>
+              <text x="474" y="137" text-anchor="middle" fill="#fde68a" font-family="system-ui, sans-serif" font-size="11" font-weight="700">Screen Right!</text>
+
+              <!-- Timber Driver's Stand at bottom -->
+              <rect x="190" y="262" width="180" height="44" rx="10" fill="#92400e" stroke="#fde68a" stroke-width="2"/>
+              <circle cx="235" cy="284" r="10" fill="#111827"/>
+              <circle cx="235" cy="280" r="4" fill="#f97316"/>
+              <text x="298" y="289" text-anchor="middle" fill="#fef3c7" font-family="system-ui, sans-serif" font-size="13" font-weight="700">DRIVER'S STAND</text>
+            </svg>
+            <figcaption>Car-relative steering stays consistent on the controller while screen left and right swap as the kart turns back toward the stand.</figcaption>
+          </figure>
+        </div>
+
+        <!-- 4 Camera Modes -->
+        <div class="subblock">
+          <h3>4 switchable camera modes (press C anytime)</h3>
+          <div class="card-grid grid-4">
+            <article class="card">
+              <p class="card-tag">Default</p>
+              <h4>1. Fixed Overhead</h4>
+              <p>High stationary viewpoint framing 100% of the track with zero rotation. Gives beginners a steady anchor and lets 2-4 players share one screen.</p>
+            </article>
+            <article class="card">
+              <p class="card-tag">Club RC</p>
+              <h4>2. Elevated Driver's Stand</h4>
+              <p>World-anchored rostrum beside the straight with gentle pan and zoom. Reproduces real outdoor RC depth and orientation-flip perspective.</p>
+            </article>
+            <article class="card">
+              <p class="card-tag">Verify</p>
+              <h4>3. Chase Cam</h4>
+              <p>Classic behind-the-kart view so kids can briefly verify that car-left and car-right use the exact same thumb movements before returning overhead.</p>
+            </article>
+            <article class="card">
+              <p class="card-tag">Cockpit</p>
+              <h4>4. First Person (FPV)</h4>
+              <p>Low bonnet cockpit perspective with live dual-stick gimbal telemetry and clear forward sightlines through the start gantry.</p>
+            </article>
+          </div>
+        </div>
+
+        <!-- 4 Speed Governors + Hardware Support -->
+        <div class="split-2 subblock">
+          <div class="panel">
+            <h3>4 kid-friendly speed caps</h3>
+            <p>Change speed live with keys <code>1-4</code>, a T12 3-position switch, or lock a maximum ceiling in the Parent Corner.</p>
+            <ol class="speed-list">
+              <li>
+                <span class="speed-pct pct-25">25%</span>
+                <div>
+                  <strong>Training Turtle</strong> (4.5 u/s) - First sessions, ages 4-6, and Lessons 1-3.
+                </div>
+              </li>
+              <li>
+                <span class="speed-pct pct-45">45%</span>
+                <div>
+                  <strong>Backyard Cruiser</strong> (7.5 u/s) - Default learning speed and family races.
+                </div>
+              </li>
+              <li>
+                <span class="speed-pct pct-70">70%</span>
+                <div>
+                  <strong>Club Racer</strong> (11.5 u/s) - Brisk cornering and confident Figure-8 laps.
+                </div>
+              </li>
+              <li>
+                <span class="speed-pct pct-100">100%</span>
+                <div>
+                  <strong>Turbo</strong> (15.5 u/s) - Fast arcade pace while remaining readable from overhead.
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <div class="panel">
+            <h3>Real RadioMaster / Jumper T12 &amp; Android touch</h3>
+            <p>
+              Plug in a RadioMaster or Jumper T12 transmitter running EdgeTX or OpenTX over USB-C in "USB Joystick (HID)" mode across Linux, Windows, macOS, and Android USB-OTG.
+            </p>
+            <ul class="plain-list">
+              <li>4-step calibration wizard (Hands Off, Stir Circles, Assign Throttle and Steer, Test Drive) saves per-controller profiles with Mode 2 ratcheted or spring throttle detection, 6% deadzone, and 30% cubic RC expo.</li>
+              <li>Bind Channel 5 (3-position switch) directly to the 25% / 45% / 70% speed governor, just like a real dual-rate switch.</li>
+              <li>On Android tablets and phones, automatic landscape multi-touch twin-stick gimbals let both thumbs drive simultaneously with Blue/Orange edge tints and a thumb-sized Power-Up button.</li>
+              <li>Also ready out of the box with Xbox, PlayStation, Switch Pro gamepads, and 1-2P desktop keyboards.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tux RC School & Tracks -->
+    <section id="rc-school" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Tux RC School</p>
+          <h2>6 gentle lessons to earn the Junior Tux Driver badge</h2>
+          <p class="section-lead">
+            Each lesson takes 45-90 seconds, uses a live dual-stick ghost ring, awards up to 3 stars (18 stars total), and fades training crutches as muscle memory sets in.
+          </p>
+        </div>
+
+        <ol class="lesson-grid">
+          <li class="lesson-card">
+            <div class="lesson-top">
+              <span class="lesson-num">Lesson 1</span>
+              <span class="lesson-meta">25% Turtle</span>
+            </div>
+            <h3>Straight and Stop</h3>
+            <p>Drive away from the stand and feather throttle smoothly so ESC drag braking settles Tux neatly inside three glowing green pads.</p>
+          </li>
+          <li class="lesson-card">
+            <div class="lesson-top">
+              <span class="lesson-num">Lesson 2</span>
+              <span class="lesson-meta">25%-45%</span>
+            </div>
+            <h3>Gentle Corners</h3>
+            <p>Hold steady partial steering around sweeping U-bends and wide chicanes to collect gold stars along the smooth racing line.</p>
+          </li>
+          <li class="lesson-card lesson-highlight">
+            <div class="lesson-top">
+              <span class="lesson-num">Lesson 3</span>
+              <span class="lesson-meta">Orientation Flip</span>
+            </div>
+            <h3>The Flip!</h3>
+            <p>Drive straight toward the driver's stand through staggered gates across three passes as Blue/Orange turn arcs fade from 100% to 50% to headlights only.</p>
+          </li>
+          <li class="lesson-card">
+            <div class="lesson-top">
+              <span class="lesson-num">Lesson 4</span>
+              <span class="lesson-meta">45% Cruiser</span>
+            </div>
+            <h3>Figure-8 Mastery</h3>
+            <p>Link three continuous laps on the Backyard Figure-8 loop, building smooth mental switching across both left and right turns.</p>
+          </li>
+          <li class="lesson-card">
+            <div class="lesson-top">
+              <span class="lesson-num">Lesson 5</span>
+              <span class="lesson-meta">Low-Speed Control</span>
+            </div>
+            <h3>Cone Slalom and Garage</h3>
+            <p>Weave slowly past five soft knockable foam cones, then drive or reverse cleanly into the blue driveway garage bay and hold for 1.5 seconds.</p>
+          </li>
+          <li class="lesson-card lesson-badge-card">
+            <div class="lesson-top">
+              <span class="lesson-num">Lesson 6</span>
+              <span class="lesson-meta">Junior Tux Driver</span>
+            </div>
+            <h3>Backyard Fun Race</h3>
+            <p>Put everything together in a cheerful 3-lap Backyard Oval race against Penny and Wilber with power-ups to win the Junior Tux Driver badge.</p>
+          </li>
+        </ol>
+
+        <div class="card-grid grid-3 subblock">
+          <article class="card">
+            <p class="card-tag">3 Daylight Themes</p>
+            <h3>4 Cheerful Tracks</h3>
+            <p>Race across Backyard Driveway Oval, Backyard Figure-8, Sunny Park Courtyard, and Toyroom Circuit. Soft foam rails prevent stuck karts and wall snagging.</p>
+          </article>
+          <article class="card">
+            <p class="card-tag">Party Play</p>
+            <h3>2-4P Shared-Screen &amp; Wi-Fi LAN</h3>
+            <p>Play 1-4 players (Tux, Penny, Wilber, Puffy) on one crisp screen with mixed T12, gamepad, and keyboard inputs, or host zero-server UDP LAN rooms over home Wi-Fi.</p>
+          </article>
+          <article class="card">
+            <p class="card-tag">Friendly Fun</p>
+            <h3>4 Kid-Friendly Power-Ups</h3>
+            <p>Grab Turbo Star for a smooth boost, Bubble Shield for bouncy protection, Confetti Slow for a playful slowdown, and Friendly Magnet to pull nearby stars.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads v0.1.0 -->
+    <section id="downloads" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Release v0.1.0</p>
+          <h2>Download Super Tux Kids for your device</h2>
+          <p class="section-lead">
+            All four native packages are built from one Godot 4.8 project, tested automatically, and published with SHA-256 checksums on GitHub Releases.
+          </p>
+        </div>
+
+        <div class="card-grid grid-4 download-grid">
+          <article class="download-card">
+            <div class="dl-head">
+              <h3>Linux</h3>
+              <span class="dl-size">29.5 MiB</span>
+            </div>
+            <p class="dl-arch">x86_64 archive (.tar.gz)</p>
+            <p class="dl-note">Includes <code>70-edgetx-t12.rules</code> for plug-and-play non-root T12 USB-HID access and a desktop launcher.</p>
+            <a href="https://github.com/Robinlovelace/supertuxkids/releases/download/v0.1.0/SuperTuxKids-linux-x86_64.tar.gz" class="btn btn-primary btn-full">Download Linux (.tar.gz)</a>
+          </article>
+
+          <article class="download-card">
+            <div class="dl-head">
+              <h3>Windows</h3>
+              <span class="dl-size">36.3 MiB</span>
+            </div>
+            <p class="dl-arch">x86_64 portable (.zip)</p>
+            <p class="dl-note">Unzip and run <code>SuperTuxKids.exe</code>. Standard EdgeTX/OpenTX USB HID transmitters and Xbox pads work out of the box.</p>
+            <a href="https://github.com/Robinlovelace/supertuxkids/releases/download/v0.1.0/SuperTuxKids-windows-x86_64.zip" class="btn btn-primary btn-full">Download Windows (.zip)</a>
+          </article>
+
+          <article class="download-card">
+            <div class="dl-head">
+              <h3>macOS</h3>
+              <span class="dl-size">56.7 MiB</span>
+            </div>
+            <p class="dl-arch">Universal Apple Silicon + Intel (.zip)</p>
+            <p class="dl-note">Single universal app bundle supporting both M-series and Intel Macs with USB-C T12 HID and Bluetooth gamepads.</p>
+            <a href="https://github.com/Robinlovelace/supertuxkids/releases/download/v0.1.0/SuperTuxKids-macOS.zip" class="btn btn-primary btn-full">Download macOS (.zip)</a>
+          </article>
+
+          <article class="download-card">
+            <div class="dl-head">
+              <h3>Android</h3>
+              <span class="dl-size">49.5 MiB</span>
+            </div>
+            <p class="dl-arch">arm64-v8a + x86_64 (.apk)</p>
+            <p class="dl-note">Signed APK with automatic landscape multi-touch twin-stick gimbals plus USB-OTG T12 transmitter support.</p>
+            <a href="https://github.com/Robinlovelace/supertuxkids/releases/download/v0.1.0/SuperTuxKids.apk" class="btn btn-primary btn-full">Download Android (.apk)</a>
+          </article>
+        </div>
+
+        <div class="download-footer">
+          <div class="checksum-links">
+            <a href="https://github.com/Robinlovelace/supertuxkids/releases/download/v0.1.0/SHA256SUMS.txt" class="btn btn-secondary">Verify SHA256SUMS.txt</a>
+            <a href="https://github.com/Robinlovelace/supertuxkids/releases/tag/v0.1.0" class="btn btn-secondary">View v0.1.0 Release Notes</a>
+          </div>
+          <div class="udev-tip">
+            <p><strong>Linux T12 USB-HID one-time setup</strong> (EdgeTX / OpenTX without <code>sudo</code>):</p>
+            <pre><code>sudo cp 70-edgetx-t12.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Original SuperTuxKart Tribute -->
+    <section id="supertuxkart" class="section">
+      <div class="container">
+        <div class="stk-tribute">
+          <div class="stk-tribute-copy">
+            <p class="section-kicker">Open-Source Inspiration</p>
+            <h2>Built on the Spirit of Original SuperTuxKart</h2>
+            <p>
+              Super Tux Kids celebrates the joyful arcade racing charm and beloved open-source cast (Tux, Penny, Wilber, Puffy, and Konqi) made famous by the original <strong>SuperTuxKart</strong> community.
+            </p>
+            <p>
+              To stay lightweight and approachable for young beginners, Super Tux Kids is a 100% clean-room MIT-licensed codebase built from scratch in Godot 4.8 with zero copied SuperTuxKart source code or binary assets. It is designed to complement original SuperTuxKart: start here at calm RC speeds to learn steering and controller mastery, then graduate to full-speed 3D kart racing, Story Mode, and global multiplayer in original SuperTuxKart!
+            </p>
+            <div class="cta-row">
+              <a href="https://supertuxkart.net/" class="btn btn-warm">Original SuperTuxKart</a>
+              <a href="https://supertuxkart.net/Download" class="btn btn-secondary">Download Original SuperTuxKart</a>
+              <a href="https://github.com/supertuxkart/stk-code" class="btn btn-secondary">SuperTuxKart Source on GitHub</a>
+            </div>
+          </div>
+
+          <aside class="stk-licence-box" aria-label="Clean-room MIT licence summary">
+            <h3>Clean-Room MIT Note</h3>
+            <ul class="plain-list">
+              <li>Licence: MIT (original codebase, 2026)</li>
+              <li>Code and art: 100% procedural GDScript and vector SVG, zero copied STK files</li>
+              <li>Goal: Friendly RC trainer stepping stone alongside original SuperTuxKart</li>
+            </ul>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7 Bleeding-Edge Engine Spikes -->
+    <section id="engine-spikes" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Engineering Benchmark</p>
+          <h2>7 bleeding-edge engine spikes tested head-to-head</h2>
+          <p class="section-lead">
+            Before building the production game, we implemented and benchmarked 7 complete playable prototypes against the same 8/8 RC functional checklist on Ubuntu 26.04 (Intel i9-14900K, RTX 5060 Ti). Godot 4.8 won at 91.7 / 100 for single-CLI 4-platform exports, native T12 HID, procedural audio, and zero-server UDP LAN.
+          </p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="spikes-table-caption" class="table-wrapper">
+          <table class="spikes-table">
+            <caption id="spikes-table-caption">Head-to-head benchmark results for all 7 Super Tux Kids engine spikes (8/8 functional pass)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Rank &amp; Engine Stack</th>
+                <th scope="col">Score</th>
+                <th scope="col">GPU FPS (1280x720)</th>
+                <th scope="col">Incremental Build</th>
+                <th scope="col">Packaging &amp; Key Findings</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="winner-row">
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/06-godot-4">1. Godot 4.8</a>
+                  <span class="winner-tag">Selected</span>
+                </th>
+                <td><strong>91.7 / 100</strong></td>
+                <td>941.9 FPS</td>
+                <td>0.35 s run</td>
+                <td>Linux, Windows, macOS, and signed Android APK from one CLI, native T12 HID, audio, and UDP LAN.</td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/07-bun-three-webgpu">2. Bun + Three.js</a>
+                </th>
+                <td>85.4 / 100</td>
+                <td>60.0 FPS (vsync)</td>
+                <td>0.15 s rel</td>
+                <td>Best web visual polish (0.66 MB initial load) and Capacitor Android, blocked locally for Linux Tauri and UDP LAN.</td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/04-odin-raylib">3. Odin + Raylib</a>
+                </th>
+                <td>78.5 / 100</td>
+                <td>1,017.8 FPS</td>
+                <td>0.52 s dev</td>
+                <td>1.58 MB stripped ELF with zero memory leaks, requires custom Android NDK glue and manual UI/LAN stack.</td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/05-zig-raylib">4. Zig + Raylib</a>
+                </th>
+                <td>75.7 / 100</td>
+                <td>1,608.3 FPS</td>
+                <td>0.56 s dev</td>
+                <td>Fastest raw frame rate and effortless 1.88 MB Linux / 2.14 MB Windows cross-builds, custom Android NDK glue needed.</td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/01-bloodlang">5. Bloodlang 0.0.26</a>
+                </th>
+                <td>73.5 / 100</td>
+                <td>59.9 FPS (WebGL2)</td>
+                <td>0.38 s WASM</td>
+                <td>48 KB zero-import deterministic WASM simulation (1.21 us/tick) plus Android .so, pre-alpha toolchain.</td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/03-rust-bevy">6. Rust + Bevy 0.20</a>
+                </th>
+                <td>71.5 / 100</td>
+                <td>60.0 FPS (FIFO)</td>
+                <td>3.34 s dev</td>
+                <td>Clean PBR shadows and direct <code>/dev/input/js*</code> HID backend, 72.58 MB binary and 170.9 s cold build.</td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://github.com/Robinlovelace/supertuxkids/tree/main/spikes/02-orc-blood">7. ORC BLOOD 0.3.0</a>
+                </th>
+                <td>58.8 / 100</td>
+                <td>392.4 FPS (WebGPU)</td>
+                <td>0.37 s check</td>
+                <td>Richest procedural shading and SSAO in 1,633 LOC, disqualified today by WebGPU-only Contract v1 input limits.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="spike-links">
+          <a href="https://github.com/Robinlovelace/supertuxkids/blob/main/docs/SPIKE_EVALUATION.md" class="btn btn-primary">Read Full Spike Evaluation</a>
+          <a href="https://blood-lang.org/" class="btn btn-secondary">Blood Language (blood-lang.org)</a>
+          <a href="https://github.com/TheOrcDev/orc-blood" class="btn btn-secondary">ORC BLOOD on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <div class="brand-lockup">
+          <img src="assets/icon.svg" alt="" width="36" height="36">
+          <strong>Super Tux Kids (STK)</strong>
+        </div>
+        <p>
+          Free, open-source RC controller trainer and party kart racer under the MIT Licence. Zero external CDNs, zero analytics, and zero tracking scripts.
+        </p>
+      </div>
+
+      <div>
+        <h2>Super Tux Kids</h2>
+        <ul class="footer-links" role="list">
+          <li><a href="#downloads">Download v0.1.0</a></li>
+          <li><a href="https://github.com/Robinlovelace/supertuxkids">GitHub Repo</a></li>
+          <li><a href="https://github.com/Robinlovelace/supertuxkids/releases/tag/v0.1.0">View v0.1.0 Release Notes</a></li>
+          <li><a href="https://github.com/Robinlovelace/supertuxkids/blob/main/docs/SPIKE_EVALUATION.md">Read Full Spike Evaluation</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <h2>Original SuperTuxKart</h2>
+        <ul class="footer-links" role="list">
+          <li><a href="https://supertuxkart.net/">Original SuperTuxKart</a></li>
+          <li><a href="https://supertuxkart.net/Download">Download Original SuperTuxKart</a></li>
+          <li><a href="https://github.com/supertuxkart/stk-code">SuperTuxKart Source on GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Native modal dialog lightbox -->
+  <dialog id="lightbox" class="lightbox" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-shell">
+      <div class="lightbox-header">
+        <div>
+          <h1 id="lightbox-title">Title Screen</h1>
+          <p id="lightbox-counter" class="lightbox-counter">1 / 9</p>
+        </div>
+        <form method="dialog">
+          <button type="submit" class="btn btn-secondary lightbox-close" autofocus>Close</button>
+        </form>
+      </div>
+
+      <div class="lightbox-media">
+        <img id="lightbox-img" src="assets/01-title.webp" alt="" width="1280" height="720" decoding="async">
+      </div>
+
+      <div class="lightbox-footer">
+        <p id="lightbox-desc"></p>
+        <div class="lightbox-nav">
+          <button type="button" id="lightbox-prev" class="btn btn-secondary">Previous</button>
+          <button type="button" id="lightbox-next" class="btn btn-secondary">Next</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

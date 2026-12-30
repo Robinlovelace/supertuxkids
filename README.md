@@ -1,8 +1,11 @@
 # Super Tux Kids (STK)
 
-Super Tux Kids (STK) is a kid-friendly radio-control (RC) controller trainer and party kart racer inspired by SuperTuxKart. It is built in Godot 4.8-stable with static-typed GDScript and 100% procedural 3D art, UI, and audio, with zero external binary assets.
+Super Tux Kids (STK) is a kid-friendly radio-control (RC) controller trainer and party kart racer inspired by [SuperTuxKart](https://supertuxkart.net/). It is built in Godot 4.8-stable with static-typed GDScript and 100% procedural 3D art, UI, and audio, with zero external binary assets.
 
-Source repository: `https://github.com/Robinlovelace/supertuxkids`
+- Live website: `https://robinlovelace.github.io/supertuxkids/`
+- Source repository: `https://github.com/Robinlovelace/supertuxkids`
+- Latest release (`v0.1.0`): `https://github.com/Robinlovelace/supertuxkids/releases/tag/v0.1.0`
+- Original SuperTuxKart: [supertuxkart.net](https://supertuxkart.net/) | [Downloads](https://supertuxkart.net/Download) | [Source on GitHub](https://github.com/supertuxkart/stk-code)
 
 Real RC driving uses a stationary viewpoint from a driver's stand rather than a chase camera behind the car. When a car drives toward the driver, steering car-right moves it left on screen. Super Tux Kids teaches that mental model gently with Tux, Penny, Wilber, Puffy, and Konqi before moving into 1-4 player shared-screen and home Wi-Fi LAN races.
 
@@ -119,6 +122,11 @@ See `packaging/README.md` for full setup details, Android signing keystore varia
 - `game/` - production Godot 4.8 project (`scenes/main.tscn`, `scripts/{app_main,sim,input,audio,lessons,net,render,ui}`, `tests/`, `export_presets.cfg`, `icon.svg`)
 - `docs/` - game design (`GAME_DESIGN.md`), subsystem API references (`GAME_API.md`, `INPUT_AUDIO_API.md`, `LESSONS_NET_API.md`, `RENDER_API.md`, `UI_API.md`), spike evaluation, and SuperTuxKart audit
 - `packaging/` - 4-platform build and verification scripts, Linux `70-edgetx-t12.rules` udev rule, `supertuxkids.desktop` entry, and install guide
+- `site/` - static GitHub Pages website (`index.html`, `styles.css`, `app.js`, and optimised WebP showcase images in `assets/`) published at `https://robinlovelace.github.io/supertuxkids/`
 - `spikes/` - the 7 playable engine evaluation prototypes
 - `tests/screenshots/` - generated `1280 x 720` / `1600 x 720` visual showcase screenshots (`01_title.png`..`09_first_person.png`)
-- `.github/workflows/` - automated CI and 4-platform release packaging pipeline
+- `.github/workflows/` - automated CI, 4-platform release packaging (`ci-and-package.yml`), and GitHub Pages deployment (`pages.yml`)
+
+## Inspired by Original SuperTuxKart
+
+Super Tux Kids is a clean-room MIT-licensed project with zero copied SuperTuxKart source code or binary assets. It celebrates the cheerful arcade spirit and mascot charm of original [SuperTuxKart](https://supertuxkart.net/) while giving young beginners a slower, forgiving stationary-stand RC driving trainer. Once kids master RC driving, visit [supertuxkart.net](https://supertuxkart.net/), grab the [official SuperTuxKart downloads](https://supertuxkart.net/Download), or explore [supertuxkart/stk-code](https://github.com/supertuxkart/stk-code) for full-speed 3D kart racing!
