@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SuperKidsKarts automated 4-platform package verification suite.
+# Super Tux Kids (STK) automated 4-platform package verification suite.
 # Verifies exported Linux, Windows, macOS, and Android artifacts in dist/.
 
 set -euo pipefail
@@ -127,8 +127,8 @@ find_android_tool() {
 verify_linux() {
   echo ""
   echo "==> Verifying Linux x86_64 package..."
-  local bin_path="$DIST_DIR/linux/superkidskarts.x86_64"
-  local tar_path="$DIST_DIR/linux/SuperKidsKarts-linux-x86_64.tar.gz"
+  local bin_path="$DIST_DIR/linux/supertuxkids.x86_64"
+  local tar_path="$DIST_DIR/linux/SuperTuxKids-linux-x86_64.tar.gz"
 
   if [[ -x "$bin_path" ]]; then
     pass "Linux binary exists and is executable ($bin_path)"
@@ -176,7 +176,7 @@ PY
     local tar_list
     if tar_list="$(tar -tzf "$tar_path")"; then
       pass "Linux tarball integrity verified ($tar_path)"
-      for expected in "superkidskarts.x86_64" "70-edgetx-t12.rules" "superkidskarts.desktop" "README.md"; do
+      for expected in "supertuxkids.x86_64" "70-edgetx-t12.rules" "supertuxkids.desktop" "README.md"; do
         if grep -q "$expected" <<< "$tar_list"; then
           pass "Linux tarball contains $expected"
         else
@@ -193,9 +193,13 @@ PY
   # Validate udev rule (numbered 70- so TAG+="uaccess" runs before 73-seat-late.rules) and .desktop file
   local udev_file="$SCRIPT_DIR/70-edgetx-t12.rules"
   local legacy_udev_file="$SCRIPT_DIR/99-edgetx-t12.rules"
-  local desktop_file="$SCRIPT_DIR/superkidskarts.desktop"
+  local desktop_file="$SCRIPT_DIR/supertuxkids.desktop"
+  local legacy_desktop_file="$SCRIPT_DIR/superkidskarts.desktop"
   if [[ -e "$legacy_udev_file" ]]; then
     fail "Legacy udev rule still present (must be replaced by 70-edgetx-t12.rules): $legacy_udev_file"
+  fi
+  if [[ -e "$legacy_desktop_file" ]]; then
+    fail "Legacy desktop file still present (must be replaced by supertuxkids.desktop): $legacy_desktop_file"
   fi
   if [[ -f "$udev_file" ]]; then
     local udev_ok=1
@@ -223,7 +227,7 @@ PY
 
   if command -v desktop-file-validate >/dev/null 2>&1 && [[ -f "$desktop_file" ]]; then
     if desktop-file-validate "$desktop_file"; then
-      pass "desktop-file-validate passed for superkidskarts.desktop"
+      pass "desktop-file-validate passed for supertuxkids.desktop"
     else
       fail "desktop-file-validate failed for $desktop_file"
     fi
@@ -256,8 +260,8 @@ PY
 verify_windows() {
   echo ""
   echo "==> Verifying Windows x86_64 package..."
-  local exe_path="$DIST_DIR/windows/SuperKidsKarts.exe"
-  local zip_path="$DIST_DIR/windows/SuperKidsKarts-windows-x86_64.zip"
+  local exe_path="$DIST_DIR/windows/SuperTuxKids.exe"
+  local zip_path="$DIST_DIR/windows/SuperTuxKids-windows-x86_64.zip"
 
   if [[ -f "$exe_path" ]]; then
     pass "Windows executable exists ($exe_path)"
@@ -300,10 +304,10 @@ PY
     else
       fail "Windows zip archive failed unzip -t: $zip_path"
     fi
-    if unzip -l "$zip_path" | grep -q "SuperKidsKarts.exe"; then
-      pass "Windows zip contains SuperKidsKarts.exe"
+    if unzip -l "$zip_path" | grep -q "SuperTuxKids.exe"; then
+      pass "Windows zip contains SuperTuxKids.exe"
     else
-      fail "Windows zip missing SuperKidsKarts.exe"
+      fail "Windows zip missing SuperTuxKids.exe"
     fi
   else
     fail "Windows zip archive missing: $zip_path"
@@ -313,7 +317,7 @@ PY
 verify_macos() {
   echo ""
   echo "==> Verifying macOS universal (.app) package..."
-  local zip_path="$DIST_DIR/macos/SuperKidsKarts-macOS.zip"
+  local zip_path="$DIST_DIR/macos/SuperTuxKids-macOS.zip"
 
   if [[ ! -f "$zip_path" ]]; then
     fail "macOS zip archive missing: $zip_path"
@@ -328,24 +332,24 @@ verify_macos() {
   fi
 
   local tmp_dir
-  tmp_dir="$(mktemp -d /tmp/skk_verify_macos.XXXXXX)"
+  tmp_dir="$(mktemp -d /tmp/stk_verify_macos.XXXXXX)"
   trap 'rm -rf "$tmp_dir"' RETURN
 
   unzip -q "$zip_path" -d "$tmp_dir"
 
-  local app_dir="$tmp_dir/SuperKidsKarts.app"
+  local app_dir="$tmp_dir/Super Tux Kids.app"
   local plist="$app_dir/Contents/Info.plist"
-  local mac_bin="$app_dir/Contents/MacOS/SuperKidsKarts"
+  local mac_bin="$app_dir/Contents/MacOS/Super Tux Kids"
 
   if [[ -f "$plist" ]]; then
-    pass "macOS bundle contains SuperKidsKarts.app/Contents/Info.plist"
-    if grep -q "org.superkidskarts.game" "$plist"; then
-      pass "Info.plist contains bundle identifier org.superkidskarts.game"
+    pass "macOS bundle contains Super Tux Kids.app/Contents/Info.plist"
+    if grep -q "org.supertuxkids.game" "$plist"; then
+      pass "Info.plist contains bundle identifier org.supertuxkids.game"
     else
-      fail "Info.plist missing org.superkidskarts.game"
+      fail "Info.plist missing org.supertuxkids.game"
     fi
   else
-    fail "SuperKidsKarts.app/Contents/Info.plist missing inside macOS zip"
+    fail "Super Tux Kids.app/Contents/Info.plist missing inside macOS zip"
   fi
 
   if [[ -f "$mac_bin" ]]; then
@@ -357,7 +361,7 @@ verify_macos() {
       fail "Unexpected macOS binary format: $mac_file"
     fi
   else
-    fail "SuperKidsKarts.app/Contents/MacOS/SuperKidsKarts missing"
+    fail "Super Tux Kids.app/Contents/MacOS/Super Tux Kids missing"
   fi
 
   local pck_file
@@ -384,7 +388,7 @@ PY
 verify_android() {
   echo ""
   echo "==> Verifying Android signed APK package..."
-  local apk_path="$DIST_DIR/android/SuperKidsKarts.apk"
+  local apk_path="$DIST_DIR/android/SuperTuxKids.apk"
 
   if [[ ! -f "$apk_path" ]]; then
     fail "Android APK missing: $apk_path"
@@ -403,16 +407,16 @@ verify_android() {
 
   local badging
   badging="$("$aapt2_bin" dump badging "$apk_path" 2>/dev/null || true)"
-  if grep -q "package: name='org.superkidskarts.game'" <<< "$badging"; then
-    pass "aapt2 confirms package name org.superkidskarts.game"
+  if grep -q "package: name='org.supertuxkids.game'" <<< "$badging"; then
+    pass "aapt2 confirms package name org.supertuxkids.game"
   else
-    fail "aapt2 badging missing package org.superkidskarts.game"
+    fail "aapt2 badging missing package org.supertuxkids.game"
   fi
 
-  if grep -q "application-label:'SuperKidsKarts'" <<< "$badging"; then
-    pass "aapt2 confirms application label SuperKidsKarts"
+  if grep -q "application-label:'Super Tux Kids'" <<< "$badging"; then
+    pass "aapt2 confirms application label Super Tux Kids"
   else
-    fail "aapt2 badging missing application label SuperKidsKarts"
+    fail "aapt2 badging missing application label Super Tux Kids"
   fi
 
   for perm in \

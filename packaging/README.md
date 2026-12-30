@@ -1,6 +1,6 @@
-# SuperKidsKarts Packaging and Distribution Guide
+# Super Tux Kids (STK) Packaging and Distribution Guide
 
-SuperKidsKarts exports native packages for Linux (`x86_64`), Windows (`x86_64`), macOS (universal `arm64` + `x86_64`), and Android (`arm64-v8a` + `x86_64`) from one Godot `4.8-stable` project configuration (`game/export_presets.cfg`).
+Super Tux Kids (STK) exports native packages for Linux (`x86_64`), Windows (`x86_64`), macOS (universal `arm64` + `x86_64`), and Android (`arm64-v8a` + `x86_64`) from one Godot `4.8-stable` project configuration (`game/export_presets.cfg`).
 
 ## 1. Prerequisites
 
@@ -48,10 +48,10 @@ Run the build script from the repository root. Outputs are written to `dist/` (g
 
 Artifacts produced in `dist/`:
 
-- `dist/linux/superkidskarts.x86_64` and `dist/linux/SuperKidsKarts-linux-x86_64.tar.gz` (binary, udev rule, desktop entry, icon, README)
-- `dist/windows/SuperKidsKarts.exe` and `dist/windows/SuperKidsKarts-windows-x86_64.zip`
-- `dist/macos/SuperKidsKarts-macOS.zip` (contains `SuperKidsKarts.app`)
-- `dist/android/SuperKidsKarts.apk` (signed APK with `arm64-v8a` and `x86_64` native libraries)
+- `dist/linux/supertuxkids.x86_64` and `dist/linux/SuperTuxKids-linux-x86_64.tar.gz` (binary, udev rule, desktop entry, icon, README)
+- `dist/windows/SuperTuxKids.exe` and `dist/windows/SuperTuxKids-windows-x86_64.zip`
+- `dist/macos/SuperTuxKids-macOS.zip` (contains `Super Tux Kids.app`)
+- `dist/android/SuperTuxKids.apk` (signed APK with `arm64-v8a` and `x86_64` native libraries)
 - `dist/SHA256SUMS.txt`
 
 ### Android Signing Keystores
@@ -89,10 +89,10 @@ Run the automated verification suite after building:
 
 What `verify_packages.sh` checks:
 
-- Linux: `file` confirms ELF 64-bit `x86-64`, embedded `GDPC` PCK header, `ldd` confirms zero missing shared libraries, tarball integrity and required files (`70-edgetx-t12.rules`, `superkidskarts.desktop`, `README.md`), `udevadm verify` on `70-edgetx-t12.rules`, `desktop-file-validate`, and live `--headless --quit` plus `--headless -- --smoke-test` (`SMOKE_TEST_OK`) execution on the exported binary.
+- Linux: `file` confirms ELF 64-bit `x86-64`, embedded `GDPC` PCK header, `ldd` confirms zero missing shared libraries, tarball integrity and required files (`70-edgetx-t12.rules`, `supertuxkids.desktop`, `README.md`), `udevadm verify` on `70-edgetx-t12.rules`, `desktop-file-validate`, and live `--headless --quit` plus `--headless -- --smoke-test` (`SMOKE_TEST_OK`) execution on the exported binary.
 - Windows: `file` confirms `PE32+` GUI `x86-64`, binary size > 30 MB, embedded Godot `GDPC` magic header, and `unzip -t` archive integrity.
-- macOS: `unzip -t` archive integrity, `SuperKidsKarts.app/Contents/Info.plist` containing `org.superkidskarts.game`, universal Mach-O binary (`arm64` + `x86_64`), and valid `GDPC` `.pck` file in `Contents/Resources/`.
-- Android: `aapt2 dump badging` confirms package `org.superkidskarts.game`, label `SuperKidsKarts`, `INTERNET` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` permissions, and `arm64-v8a` + `x86_64` ABIs. `AndroidManifest.xml` confirms landscape orientation, `apksigner verify` confirms a valid APK signature, and `unzip -l` confirms `libgodot_android.so` and `assets/` scripts.
+- macOS: `unzip -t` archive integrity, `Super Tux Kids.app/Contents/Info.plist` containing `org.supertuxkids.game`, universal Mach-O binary (`arm64` + `x86_64`), and valid `GDPC` `.pck` file in `Contents/Resources/`.
+- Android: `aapt2 dump badging` confirms package `org.supertuxkids.game`, label `Super Tux Kids`, `INTERNET` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` permissions, and `arm64-v8a` + `x86_64` ABIs. `AndroidManifest.xml` confirms landscape orientation, `apksigner verify` confirms a valid APK signature, and `unzip -l` confirms `libgodot_android.so` and `assets/` scripts.
 
 ## 4. Platform Installation Instructions
 
@@ -100,16 +100,16 @@ What `verify_packages.sh` checks:
 
 1. Unpack the release archive:
    ```bash
-   tar -xzf SuperKidsKarts-linux-x86_64.tar.gz
-   cd superkidskarts-linux-x86_64
+   tar -xzf SuperTuxKids-linux-x86_64.tar.gz
+   cd supertuxkids-linux-x86_64
    ```
 2. Install the binary and desktop entry for your user:
    ```bash
    mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
-   cp superkidskarts.x86_64 ~/.local/bin/
-   chmod +x ~/.local/bin/superkidskarts.x86_64
-   cp superkidskarts.desktop ~/.local/share/applications/
-   [ -f superkidskarts.svg ] && cp superkidskarts.svg ~/.local/share/icons/hicolor/scalable/apps/superkidskarts.svg
+   cp supertuxkids.x86_64 ~/.local/bin/supertuxkids
+   chmod +x ~/.local/bin/supertuxkids
+   cp supertuxkids.desktop ~/.local/share/applications/
+   [ -f supertuxkids.svg ] && cp supertuxkids.svg ~/.local/share/icons/hicolor/scalable/apps/supertuxkids.svg
    ```
 3. Install the RadioMaster / Jumper T12 (EdgeTX / OpenTX) USB HID udev rule so non-root users can plug in a transmitter without `sudo` (numbered `70-` so it runs before `/usr/lib/udev/rules.d/73-seat-late.rules` and applies `TAG+="uaccess"` ACLs plus `ID_INPUT_JOYSTICK=1` without requiring a `plugdev` group):
    ```bash
@@ -118,34 +118,34 @@ What `verify_packages.sh` checks:
    sudo udevadm trigger
    ```
    Unplug and reconnect your T12 transmitter over USB-C and select "USB Joystick (HID)" on the radio screen. The rule covers USB IDs `0483:5710`, `1209:4f54`, `0483:5720`, and `1209:4f55`.
-4. Launch via your application menu or run `superkidskarts.x86_64`.
+4. Launch via your application menu or run `supertuxkids`.
 
 ### Windows (`x86_64`)
 
-1. Right-click `SuperKidsKarts-windows-x86_64.zip` and choose "Extract All".
-2. Open the extracted folder and double-click `SuperKidsKarts.exe`.
+1. Right-click `SuperTuxKids-windows-x86_64.zip` and choose "Extract All".
+2. Open the extracted folder and double-click `SuperTuxKids.exe`.
 3. For unsigned development builds, Windows SmartScreen may show a warning. Choose "More info" -> "Run anyway".
 4. Connect a RadioMaster / Jumper T12 transmitter over USB-C and choose "USB Joystick (HID)" on the radio. Windows recognises standard EdgeTX/OpenTX HID joysticks automatically with no extra driver.
 
 ### macOS (Universal `arm64` + `x86_64`)
 
-1. Double-click `SuperKidsKarts-macOS.zip` to extract `SuperKidsKarts.app`.
-2. Drag `SuperKidsKarts.app` into `/Applications`.
+1. Double-click `SuperTuxKids-macOS.zip` to extract `Super Tux Kids.app`.
+2. Drag `Super Tux Kids.app` into `/Applications`.
 3. Unsigned cross-exported builds from Linux require removing the quarantine attribute or applying a local ad-hoc signature before first launch:
    ```bash
-   xattr -dr com.apple.quarantine /Applications/SuperKidsKarts.app
-   codesign --force --deep --sign - /Applications/SuperKidsKarts.app
+   xattr -dr com.apple.quarantine "/Applications/Super Tux Kids.app"
+   codesign --force --deep --sign - "/Applications/Super Tux Kids.app"
    ```
-4. Plug in a RadioMaster / Jumper T12 over USB-C ("USB Joystick (HID)") or a standard Bluetooth/USB gamepad and launch SuperKidsKarts.
+4. Plug in a RadioMaster / Jumper T12 over USB-C ("USB Joystick (HID)") or a standard Bluetooth/USB gamepad and launch Super Tux Kids.
 
 ### Android (`arm64-v8a` and `x86_64`)
 
 1. Enable "Install unknown apps" for your file manager or connect the tablet over USB debugging.
 2. Install via `adb` from a laptop:
    ```bash
-   adb install -r SuperKidsKarts.apk
+   adb install -r SuperTuxKids.apk
    ```
-   Or copy `SuperKidsKarts.apk` to the Android tablet and tap it to install.
+   Or copy `SuperTuxKids.apk` to the Android tablet and tap it to install.
 3. Launch in landscape mode. You can drive using the on-screen multi-touch twin-stick RC gimbals or connect a RadioMaster / Jumper T12 transmitter via a USB-C OTG cable ("USB Joystick (HID)").
 4. Network permissions (`INTERNET`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`) are used strictly for local Wi-Fi LAN multiplayer discovery and host-on-device racing between family devices. No cloud accounts or external servers are required.
 

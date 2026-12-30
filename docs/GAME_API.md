@@ -27,7 +27,7 @@ enum GovernorLevel { TURTLE = 0, CRUISER = 1, CLUB = 2, TURBO = 3 }
 enum OrientationState { AWAY = 0, SIDEWAYS = 1, TOWARD = 2 }
 enum RaceState { COUNTDOWN = 0, RACING = 1, FINISHED = 2, FREE_DRIVE = 3, TUTORIAL = 4 }
 enum ControlType { HUMAN = 0, AI = 1, REMOTE = 2 }
-enum CameraMode { FIXED_OVERHEAD = 0, DRIVERS_STAND = 1, CHASE_CAM = 2 }
+enum CameraMode { FIXED_OVERHEAD = 0, DRIVERS_STAND = 1, CHASE_CAM = 2, FIRST_PERSON = 3 }
 enum PowerupType { NONE = 0, TURBO_STAR = 1, BUBBLE_SHIELD = 2, CONFETTI_SLOW = 3, FRIENDLY_MAGNET = 4 }
 ```
 

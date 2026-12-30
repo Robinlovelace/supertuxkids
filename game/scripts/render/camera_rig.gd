@@ -2,18 +2,24 @@ class_name CameraRig
 extends Node3D
 
 ## Multi-mode RC camera rig for SuperKidsKarts.
-## Implements all 3 camera modes from docs/GAME_DESIGN.md with smooth transitions:
+## Implements all 4 camera modes with smooth transitions:
 ##   - FIXED_OVERHEAD (0, default): stationary high-angle overhead framing 100% of track
 ##   - DRIVER_STAND   (1): stationary world-anchored elevated rostrum on the south edge
 ##     that gently pans look-at and adapts FOV to frame all active human karts (1-4P),
 ##     NEVER orbiting behind a kart
 ##   - CHASE_CAM      (2): behind-the-primary-kart camera (distance 4.5, height 2.2,
 ##     smooth yaw damping) for compare-and-verify RC orientation learning
+##   - FIRST_PERSON   (3): cockpit/bonnet FPV camera mounted cleanly on the primary kart
+##     showing the front nose, racing stripe, turning front wheels, headlights, and road ahead
 
 const MODE_FIXED_OVERHEAD: int = SimConstants.CameraMode.FIXED_OVERHEAD
 const MODE_DRIVER_STAND: int = SimConstants.CameraMode.DRIVERS_STAND
 const MODE_DRIVERS_STAND: int = SimConstants.CameraMode.DRIVERS_STAND
 const MODE_CHASE_CAM: int = SimConstants.CameraMode.CHASE_CAM
+const MODE_FIRST_PERSON: int = SimConstants.CameraMode.FIRST_PERSON
+
+const DEFAULT_NEAR: float = 0.2
+const FPV_NEAR: float = 0.12
 
 const CHASE_DISTANCE: float = 4.5
 const CHASE_HEIGHT: float = 2.2
@@ -21,6 +27,16 @@ const CHASE_LOOK_AHEAD: float = 2.2
 const CHASE_LOOK_HEIGHT: float = 0.55
 const CHASE_YAW_DAMPING: float = 7.5
 const CHASE_POS_DAMPING: float = 10.0
+
+const FPV_HEIGHT: float = 1.08
+const FPV_LOCAL_BACK: float = 0.24
+const FPV_LOOK_AHEAD: float = 12.0
+const FPV_LOOK_HEIGHT: float = 0.16
+const FPV_FOV: float = 70.0
+const FPV_ROLL_SCALE: float = 0.45
+const FPV_PITCH_SCALE: float = 0.45
+const FPV_TILT_DAMPING: float = 10.0
+const FPV_BLEND_SPEED: float = 5.0
 
 const STAND_LOOK_DAMPING: float = 4.5
 const STAND_FOV_DAMPING: float = 3.5
@@ -55,6 +71,14 @@ var _stand_fov: float = 46.0
 var _chase_yaw: float = 0.0
 var _chase_pos: Vector3 = Vector3(-4.5, 2.2, 9.0)
 var _chase_target: Vector3 = Vector3(2.2, 0.55, 9.0)
+var _fpv_yaw: float = 0.0
+var _fpv_initialized: bool = false
+var _fpv_blend: float = 1.0
+var _trans_start_pos: Vector3 = Vector3(0.0, 45.5, 20.5)
+var _trans_start_target: Vector3 = Vector3(0.0, 0.0, 2.0)
+var _trans_start_fov: float = 38.0
+var _cur_roll: float = 0.0
+var _cur_pitch_offset: float = 0.0
 var _cam_forward_2d: Vector2 = Vector2(0.0, 1.0)
 var _pose_initialized: bool = false
 var _chase_initialized: bool = false
@@ -64,7 +88,7 @@ func _init() -> void:
 	name = "CameraRig"
 	camera = Camera3D.new()
 	camera.name = "MainCamera"
-	camera.near = 0.2
+	camera.near = DEFAULT_NEAR
 	camera.far = 220.0
 	camera.fov = _overhead_fov
 	camera.keep_aspect = Camera3D.KEEP_HEIGHT
@@ -127,6 +151,10 @@ func set_track(track: TrackData) -> void:
 	_stand_look_target = _stand_default_target
 	_stand_fov = _stand_base_fov
 	_chase_initialized = false
+	_fpv_initialized = false
+	_fpv_blend = 1.0
+	_cur_roll = 0.0
+	_cur_pitch_offset = 0.0
 
 	if current_mode == MODE_FIXED_OVERHEAD:
 		_snap_overhead_pose()
@@ -138,21 +166,29 @@ func set_track(track: TrackData) -> void:
 		_pose_initialized = true
 
 
-## Cycle camera modes cleanly. Skips CHASE_CAM when chase_allowed is false.
+## Cycle camera modes cleanly. Skips CHASE_CAM and FIRST_PERSON when chase_allowed is false.
 func cycle_mode(chase_allowed: bool = true) -> int:
-	var mode_count: int = 3 if chase_allowed else 2
+	var mode_count: int = 4 if chase_allowed else 2
 	var next_mode: int = (current_mode + 1) % mode_count
 	set_mode(next_mode)
 	return current_mode
 
 
-## Switch active camera mode (0=FIXED_OVERHEAD, 1=DRIVER_STAND, 2=CHASE_CAM).
+## Switch active camera mode (0=FIXED_OVERHEAD, 1=DRIVER_STAND, 2=CHASE_CAM, 3=FIRST_PERSON).
 func set_mode(mode: int, immediate: bool = false) -> void:
-	var clamped: int = clampi(mode, MODE_FIXED_OVERHEAD, MODE_CHASE_CAM)
+	var clamped: int = clampi(mode, MODE_FIXED_OVERHEAD, MODE_FIRST_PERSON)
 	if clamped != current_mode:
 		current_mode = clamped
 		if current_mode == MODE_CHASE_CAM:
 			_chase_initialized = false
+		elif current_mode == MODE_FIRST_PERSON:
+			_fpv_initialized = false
+			_trans_start_pos = _cur_pos
+			_trans_start_target = _cur_target
+			_trans_start_fov = _cur_fov
+			_fpv_blend = 1.0 if (immediate or not _pose_initialized) else 0.0
+		if current_mode != MODE_FIRST_PERSON:
+			_fpv_blend = 1.0
 	if immediate:
 		if current_mode == MODE_FIXED_OVERHEAD:
 			_snap_overhead_pose()
@@ -160,14 +196,45 @@ func set_mode(mode: int, immediate: bool = false) -> void:
 			_cur_pos = _stand_pos
 			_cur_target = _stand_look_target
 			_cur_fov = _stand_fov
+			_cur_roll = 0.0
+			_cur_pitch_offset = 0.0
 			_apply_camera_transform()
 			_pose_initialized = true
+		elif current_mode == MODE_CHASE_CAM:
+			_chase_initialized = false
+			_pose_initialized = false
+			_cur_roll = 0.0
+			_cur_pitch_offset = 0.0
+		elif current_mode == MODE_FIRST_PERSON:
+			_fpv_initialized = false
+			_fpv_blend = 1.0
+			_pose_initialized = false
+	if camera != null:
+		camera.near = FPV_NEAR if current_mode == MODE_FIRST_PERSON else DEFAULT_NEAR
+
+
+## Synchronize cached 2D forward vector immediately after mode switch without skipping blend.
+func sync_mode_forward(karts: Array, primary_idx: int = 0) -> void:
+	if current_mode == MODE_FIRST_PERSON:
+		var pk: KartPhysics.KartState = _pick_primary_kart(karts, primary_idx)
+		if pk != null:
+			_fpv_yaw = pk.yaw
+			_fpv_initialized = true
+	elif current_mode == MODE_CHASE_CAM and not _chase_initialized:
+		var pk_c: KartPhysics.KartState = _pick_primary_kart(karts, primary_idx)
+		if pk_c != null:
+			_chase_yaw = pk_c.yaw
+	_update_camera_forward_2d()
 
 
 ## Snap immediately to the target pose for the active mode (e.g. after race reset).
 func snap_to_target(karts: Array = [], primary_idx: int = 0) -> void:
 	_pose_initialized = false
 	_chase_initialized = false
+	_fpv_initialized = false
+	_fpv_blend = 1.0
+	_cur_roll = 0.0
+	_cur_pitch_offset = 0.0
 	update_camera(0.0, karts, primary_idx)
 
 
@@ -197,6 +264,9 @@ func update_camera(dt: float, karts: Array, primary_idx: int = 0) -> void:
 	var desired_pos: Vector3 = _overhead_pos
 	var desired_target: Vector3 = _overhead_target
 	var desired_fov: float = _compute_aspect_adjusted_fov(_overhead_fov)
+	var desired_roll: float = 0.0
+	var desired_pitch_offset: float = 0.0
+	var use_fpv_lock: bool = false
 
 	match current_mode:
 		MODE_FIXED_OVERHEAD:
@@ -254,15 +324,51 @@ func update_camera(dt: float, karts: Array, primary_idx: int = 0) -> void:
 				desired_target = _overhead_target
 				desired_fov = _overhead_fov
 
+		MODE_FIRST_PERSON:
+			# Cockpit / bonnet FPV mounted cleanly on the primary kart with zero steady-state lag.
+			var fpv_primary: KartPhysics.KartState = _pick_primary_kart(karts, primary_idx)
+			if fpv_primary != null:
+				var fpv_world: Vector3 = SimConstants.sim_to_world(fpv_primary.pos, 0.0)
+				_fpv_yaw = fpv_primary.yaw
+				_fpv_initialized = true
+				var fwd_fpv: Vector3 = Vector3(cos(_fpv_yaw), 0.0, -sin(_fpv_yaw))
+				desired_pos = fpv_world - fwd_fpv * FPV_LOCAL_BACK + Vector3(0.0, FPV_HEIGHT, 0.0)
+				desired_target = fpv_world + fwd_fpv * FPV_LOOK_AHEAD + Vector3(0.0, FPV_LOOK_HEIGHT, 0.0)
+				desired_fov = FPV_FOV
+				desired_roll = clampf(fpv_primary.roll_rad * FPV_ROLL_SCALE, -0.07, 0.07)
+				desired_pitch_offset = clampf(fpv_primary.pitch_rad * FPV_PITCH_SCALE, -0.05, 0.05)
+				use_fpv_lock = true
+			else:
+				_fpv_initialized = false
+				desired_pos = _overhead_pos
+				desired_target = _overhead_target
+				desired_fov = _overhead_fov
+
 	if snap:
 		_cur_pos = desired_pos
 		_cur_target = desired_target
 		_cur_fov = desired_fov
+		_cur_roll = desired_roll
+		_cur_pitch_offset = desired_pitch_offset
+		_fpv_blend = 1.0
 		_pose_initialized = true
+	elif use_fpv_lock:
+		_fpv_blend = minf(1.0, _fpv_blend + safe_dt * FPV_BLEND_SPEED)
+		var inv_b: float = 1.0 - _fpv_blend
+		var ease_t: float = 1.0 - inv_b * inv_b * inv_b
+		_cur_pos = _trans_start_pos.lerp(desired_pos, ease_t)
+		_cur_target = _trans_start_target.lerp(desired_target, ease_t)
+		_cur_fov = lerpf(_trans_start_fov, desired_fov, ease_t)
+		var tilt_alpha: float = 1.0 - exp(-FPV_TILT_DAMPING * safe_dt)
+		_cur_roll = lerpf(_cur_roll, desired_roll * ease_t, tilt_alpha)
+		_cur_pitch_offset = lerpf(_cur_pitch_offset, desired_pitch_offset * ease_t, tilt_alpha)
 	else:
 		_cur_pos = _cur_pos.lerp(desired_pos, trans_alpha)
 		_cur_target = _cur_target.lerp(desired_target, trans_alpha)
 		_cur_fov = lerpf(_cur_fov, desired_fov, trans_alpha)
+		var decay_alpha: float = 1.0 - exp(-FPV_TILT_DAMPING * safe_dt)
+		_cur_roll = lerpf(_cur_roll, 0.0, decay_alpha)
+		_cur_pitch_offset = lerpf(_cur_pitch_offset, 0.0, decay_alpha)
 
 	_apply_camera_transform()
 	_update_camera_forward_2d()
@@ -272,6 +378,8 @@ func _snap_overhead_pose() -> void:
 	_cur_pos = _overhead_pos
 	_cur_target = _overhead_target
 	_cur_fov = _compute_aspect_adjusted_fov(_overhead_fov)
+	_cur_roll = 0.0
+	_cur_pitch_offset = 0.0
 	_pose_initialized = true
 	_apply_camera_transform()
 	_cam_forward_2d = _preset_cam_forward_2d
@@ -280,14 +388,20 @@ func _snap_overhead_pose() -> void:
 func _apply_camera_transform() -> void:
 	if camera == null:
 		return
-	camera.fov = clampf(_cur_fov, 25.0, 75.0)
+	camera.near = FPV_NEAR if current_mode == MODE_FIRST_PERSON else DEFAULT_NEAR
+	camera.fov = clampf(_cur_fov, 25.0, 76.0)
 	var look_vec: Vector3 = _cur_target - _cur_pos
 	if look_vec.length_squared() > 0.0001:
 		var dir: Vector3 = look_vec.normalized()
 		var up_vec: Vector3 = Vector3.UP
 		if absf(dir.dot(Vector3.UP)) > 0.995:
 			up_vec = Vector3(0.0, 0.0, -1.0)
-		camera.transform = Transform3D(Basis.looking_at(dir, up_vec), _cur_pos)
+		var basis: Basis = Basis.looking_at(dir, up_vec)
+		if absf(_cur_pitch_offset) > 0.0001:
+			basis = basis * Basis(Vector3.RIGHT, _cur_pitch_offset)
+		if absf(_cur_roll) > 0.0001:
+			basis = basis * Basis(Vector3.BACK, _cur_roll)
+		camera.transform = Transform3D(basis, _cur_pos)
 	else:
 		camera.position = _cur_pos
 
@@ -298,6 +412,12 @@ func _update_camera_forward_2d() -> void:
 		return
 	if current_mode == MODE_CHASE_CAM:
 		_cam_forward_2d = Vector2(cos(_chase_yaw), sin(_chase_yaw)).normalized()
+		return
+	if current_mode == MODE_FIRST_PERSON:
+		if _fpv_initialized:
+			_cam_forward_2d = Vector2(cos(_fpv_yaw), sin(_fpv_yaw)).normalized()
+		else:
+			_cam_forward_2d = _preset_cam_forward_2d
 		return
 	# DRIVER_STAND: stationary south rostrum looking predominantly +Y (North)
 	var look_delta: Vector3 = _cur_target - _cur_pos
@@ -380,6 +500,15 @@ func _pick_primary_kart(karts: Array, primary_idx: int) -> KartPhysics.KartState
 	if karts.is_empty():
 		return null
 	var idx: int = clampi(primary_idx, 0, karts.size() - 1)
+	if karts[idx] is KartPhysics.KartState:
+		var direct: KartPhysics.KartState = karts[idx] as KartPhysics.KartState
+		if direct.kart_id == primary_idx:
+			return direct
+	for item: Variant in karts:
+		if item is KartPhysics.KartState:
+			var candidate: KartPhysics.KartState = item as KartPhysics.KartState
+			if candidate.kart_id == primary_idx:
+				return candidate
 	if karts[idx] is KartPhysics.KartState:
 		return karts[idx] as KartPhysics.KartState
 	for item: Variant in karts:

@@ -1,7 +1,7 @@
 class_name AppMain
 extends Node3D
 
-## Top-level integrator for SuperKidsKarts.
+## Top-level integrator for Super Tux Kids (STK).
 ## Wires RaceWorld, T12Input, CalibrationWizard, SoundSynth, LessonManager,
 ## LanMultiplayer, CameraRig, TrackRenderer, KartRenderer, HudOverlay, and MenuUI
 ## into a single deterministic 60 Hz gameplay loop with full CLI support
@@ -24,6 +24,8 @@ enum AppState {
 const DEFAULT_SETTINGS_PATH: String = "user://settings.json"
 const SETTINGS_VERSION: int = 1
 const SMOKE_TEST_TOTAL_FRAMES: int = 120
+const STK_PLAYER_NAMES: Array[String] = ["Tux", "Penny", "Wilber", "Puffy"]
+const STK_AI_NAMES: Array[String] = ["Penny", "Wilber", "Puffy", "Konqi"]
 
 # Core subsystems (public for testing and visual showcase drivers)
 var world: RaceWorld = null
@@ -515,6 +517,8 @@ func start_lesson_session(lesson_id: int) -> void:
 	_attract_active = false
 	_active_lesson_id = clampi(lesson_id, 1, LessonManager.LESSON_COUNT)
 	_active_lesson_hud = lesson_manager.start_lesson(_active_lesson_id, world)
+	if not world.karts.is_empty() and world.karts[0].control_type == SimConstants.ControlType.HUMAN:
+		world.karts[0].display_name = STK_PLAYER_NAMES[0]
 	set_governor_clamped(world.governor_index)
 
 	t12_input.auto_assign_slots(1, is_touch_mode_active())
@@ -564,6 +568,7 @@ func start_race_session(config: Dictionary, start_countdown: bool = true) -> voi
 	}
 
 	world.setup_quick_race(track_id, human_count, ai_count, laps, start_countdown)
+	_assign_stk_default_names()
 	set_governor_clamped(gov_idx)
 	world.powerups.enabled = powerups_on
 	world.powerups.set_allowed_powerups([])
@@ -635,7 +640,10 @@ func cycle_camera() -> int:
 	var new_mode: int = camera_rig.cycle_mode(chase_allowed)
 	if in_lesson:
 		lesson_manager.notify_camera_mode(new_mode)
+	var primary_idx: int = _get_primary_kart_idx()
+	camera_rig.sync_mode_forward(world.karts, primary_idx)
 	world.set_camera_forward_2d(camera_rig.get_camera_forward_2d())
+	_sync_fpv_kart_visibility(primary_idx)
 
 	if state == AppState.PAUSED:
 		menu_ui.show_screen("pause", _build_pause_context())
@@ -650,7 +658,13 @@ func set_camera_mode(mode: int, immediate: bool = false) -> void:
 	camera_rig.set_mode(mode, immediate)
 	if in_lesson:
 		lesson_manager.notify_camera_mode(camera_rig.get_mode())
+	var primary_idx: int = _get_primary_kart_idx()
+	if immediate:
+		camera_rig.snap_to_target(world.karts, primary_idx)
+	else:
+		camera_rig.sync_mode_forward(world.karts, primary_idx)
 	world.set_camera_forward_2d(camera_rig.get_camera_forward_2d())
+	_sync_fpv_kart_visibility(primary_idx)
 
 
 # ==============================================================================
@@ -765,13 +779,39 @@ func load_settings(path: String = "") -> Error:
 # FIXED 60 HZ SIMULATION & SUBSYSTEM STEPPING
 # ==============================================================================
 
+func _assign_stk_default_names() -> void:
+	if world == null:
+		return
+	var used: Dictionary = {}
+	var human_idx: int = 0
+	for k: KartPhysics.KartState in world.karts:
+		if k.control_type == SimConstants.ControlType.HUMAN:
+			var h_name: String = STK_PLAYER_NAMES[posmod(human_idx, STK_PLAYER_NAMES.size())]
+			k.display_name = h_name
+			used[h_name] = true
+			human_idx += 1
+	var ai_idx: int = 0
+	for k: KartPhysics.KartState in world.karts:
+		if k.control_type == SimConstants.ControlType.AI:
+			var picked: String = ""
+			for cand: String in STK_AI_NAMES:
+				if not used.has(cand):
+					picked = cand
+					break
+			if picked.is_empty():
+				picked = STK_AI_NAMES[posmod(ai_idx, STK_AI_NAMES.size())]
+			k.display_name = picked
+			used[picked] = true
+			ai_idx += 1
+
+
 func _setup_attract_mode() -> void:
 	_attract_active = true
 	var cfgs: Array[Dictionary] = [
-		{"name": "Pip", "control_type": SimConstants.ControlType.AI, "palette_index": 0},
-		{"name": "Bumble", "control_type": SimConstants.ControlType.AI, "palette_index": 1},
-		{"name": "Ziggy", "control_type": SimConstants.ControlType.AI, "palette_index": 2},
-		{"name": "Sunny", "control_type": SimConstants.ControlType.AI, "palette_index": 3},
+		{"name": "Tux", "control_type": SimConstants.ControlType.AI, "palette_index": 0},
+		{"name": "Penny", "control_type": SimConstants.ControlType.AI, "palette_index": 1},
+		{"name": "Wilber", "control_type": SimConstants.ControlType.AI, "palette_index": 2},
+		{"name": "Puffy", "control_type": SimConstants.ControlType.AI, "palette_index": 3},
 	]
 	world.setup_race("backyard_oval", cfgs, SimConstants.RaceState.RACING, 99)
 	set_governor_clamped(mini(SimConstants.GovernorLevel.CRUISER, get_speed_cap_ceiling()))
@@ -783,6 +823,7 @@ func _setup_attract_mode() -> void:
 	camera_rig.set_mode(CameraRig.MODE_FIXED_OVERHEAD, true)
 	camera_rig.snap_to_target(world.karts, 0)
 	world.set_camera_forward_2d(camera_rig.get_camera_forward_2d())
+	kart_renderer.set_first_person_kart(-1)
 
 	# Pre-advance 45 ticks so karts start smoothly separated on the oval
 	for _i: int in range(45):
@@ -972,21 +1013,39 @@ func _step_paused_lan_keepalive(dt: float, allow_results_transition: bool) -> vo
 # RENDERING, HUD & AUDIO SYNCHRONISATION
 # ==============================================================================
 
-func sync_visuals_and_audio(delta: float) -> void:
-	if world == null:
-		return
-
-	var primary_idx: int = 0
+func _get_primary_kart_idx() -> int:
 	var in_lan_view: bool = (
 		state == AppState.PLAYING_LAN
 		or (state == AppState.PAUSED and _resume_play_state == AppState.PLAYING_LAN)
 		or (state == AppState.CALIBRATION and _calibration_return_state == AppState.PAUSED and _resume_play_state == AppState.PLAYING_LAN)
 	)
 	if in_lan_view and lan_multiplayer.role == LanMultiplayer.Role.CLIENT and lan_multiplayer.local_kart_id >= 0:
-		primary_idx = lan_multiplayer.local_kart_id
+		return lan_multiplayer.local_kart_id
+	return 0
+
+
+func _sync_fpv_kart_visibility(primary_idx: int = -1) -> void:
+	if kart_renderer == null or camera_rig == null:
+		return
+	if camera_rig.get_mode() != CameraRig.MODE_FIRST_PERSON or world == null or world.karts.is_empty():
+		kart_renderer.set_first_person_kart(-1)
+		return
+	var idx: int = primary_idx if primary_idx >= 0 else _get_primary_kart_idx()
+	var pk: KartPhysics.KartState = world.get_kart(idx)
+	if pk == null:
+		pk = world.karts[clampi(idx, 0, world.karts.size() - 1)]
+	kart_renderer.set_first_person_kart(pk.kart_id if pk != null else -1)
+
+
+func sync_visuals_and_audio(delta: float) -> void:
+	if world == null:
+		return
+
+	var primary_idx: int = _get_primary_kart_idx()
 
 	camera_rig.update_camera(delta, world.karts, primary_idx)
 	world.set_camera_forward_2d(camera_rig.get_camera_forward_2d())
+	_sync_fpv_kart_visibility(primary_idx)
 
 	var markers: Array = []
 	var show_lesson_markers: bool = (
@@ -1484,7 +1543,8 @@ func _on_lan_match_started(config: Dictionary) -> void:
 		var cfgs: Array[Dictionary] = []
 		for i: int in range(maxi(players.size(), 1)):
 			var p_entry: Variant = players[i] if i < players.size() else {}
-			var pname: String = String((p_entry as Dictionary).get("name", "Player %d" % (i + 1))) if p_entry is Dictionary else "Player %d" % (i + 1)
+			var fallback_name: String = STK_PLAYER_NAMES[posmod(i, STK_PLAYER_NAMES.size())]
+			var pname: String = String((p_entry as Dictionary).get("name", fallback_name)) if p_entry is Dictionary else fallback_name
 			var is_local: bool = (i == lan_multiplayer.local_kart_id)
 			cfgs.append({
 				"name": pname,

@@ -1,4 +1,4 @@
-# SuperKidsKarts - Linux udev rules for RadioMaster / Jumper T12 (EdgeTX / OpenTX) USB HID controllers
+# Super Tux Kids (STK) - Linux udev rules for RadioMaster / Jumper T12 (EdgeTX / OpenTX) USB HID controllers
 #
 # Numbered 70- so systemd-udevd evaluates these rules BEFORE
 # /usr/lib/udev/rules.d/73-seat-late.rules, ensuring TAG+="uaccess" ACLs are

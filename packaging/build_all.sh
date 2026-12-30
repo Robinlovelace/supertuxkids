@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SuperKidsKarts 4-platform reproducible build and packaging script (Godot 4.8)
+# Super Tux Kids (STK) 4-platform reproducible build and packaging script (Godot 4.8)
 # Exports Linux x86_64, Windows x86_64, macOS universal, and signed Android APK.
 
 set -euo pipefail
@@ -165,7 +165,7 @@ fi
 
 # Isolate Godot editor config so build_all.sh never mutates the user's global
 # ~/.config/godot/editor_settings-4.8.tres or drops temporary keystores in dist/.
-BUILD_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/skk-build.XXXXXX")"
+BUILD_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/stk-build.XXXXXX")"
 cleanup() {
   rm -rf "$BUILD_TMP_DIR"
 }
@@ -315,10 +315,10 @@ build_linux() {
   echo ""
   echo "==> [1/4] Exporting Linux (x86_64)..."
   local out_dir="$DIST_DIR/linux"
-  local bin_path="$out_dir/superkidskarts.x86_64"
-  local tar_path="$out_dir/SuperKidsKarts-linux-x86_64.tar.gz"
+  local bin_path="$out_dir/supertuxkids.x86_64"
+  local tar_path="$out_dir/SuperTuxKids-linux-x86_64.tar.gz"
   local stage_root="$out_dir/.stage"
-  local bundle_dir="$stage_root/superkidskarts-linux-x86_64"
+  local bundle_dir="$stage_root/supertuxkids-linux-x86_64"
 
   mkdir -p "$out_dir"
   "$GODOT_BIN" --headless --path "$PROJECT_DIR" "$EXPORT_FLAG" "Linux" "$bin_path"
@@ -326,17 +326,17 @@ build_linux() {
 
   rm -rf "$stage_root"
   mkdir -p "$bundle_dir"
-  cp "$bin_path" "$bundle_dir/superkidskarts.x86_64"
+  cp "$bin_path" "$bundle_dir/supertuxkids.x86_64"
   cp "$SCRIPT_DIR/70-edgetx-t12.rules" "$bundle_dir/70-edgetx-t12.rules"
-  cp "$SCRIPT_DIR/superkidskarts.desktop" "$bundle_dir/superkidskarts.desktop"
+  cp "$SCRIPT_DIR/supertuxkids.desktop" "$bundle_dir/supertuxkids.desktop"
   if [[ -f "$SCRIPT_DIR/README.md" ]]; then
     cp "$SCRIPT_DIR/README.md" "$bundle_dir/README.md"
   fi
   if [[ -f "$PROJECT_DIR/icon.svg" ]]; then
-    cp "$PROJECT_DIR/icon.svg" "$bundle_dir/superkidskarts.svg"
+    cp "$PROJECT_DIR/icon.svg" "$bundle_dir/supertuxkids.svg"
   fi
 
-  tar -czf "$tar_path" -C "$stage_root" "superkidskarts-linux-x86_64"
+  tar -czf "$tar_path" -C "$stage_root" "supertuxkids-linux-x86_64"
   rm -rf "$stage_root"
   echo "    Built: $bin_path"
   echo "    Bundled: $tar_path"
@@ -346,22 +346,22 @@ build_windows() {
   echo ""
   echo "==> [2/4] Exporting Windows Desktop (x86_64)..."
   local out_dir="$DIST_DIR/windows"
-  local exe_path="$out_dir/SuperKidsKarts.exe"
-  local zip_path="$out_dir/SuperKidsKarts-windows-x86_64.zip"
+  local exe_path="$out_dir/SuperTuxKids.exe"
+  local zip_path="$out_dir/SuperTuxKids-windows-x86_64.zip"
   local stage_root="$out_dir/.stage"
-  local bundle_dir="$stage_root/SuperKidsKarts-windows-x86_64"
+  local bundle_dir="$stage_root/SuperTuxKids-windows-x86_64"
 
   mkdir -p "$out_dir"
   "$GODOT_BIN" --headless --path "$PROJECT_DIR" "$EXPORT_FLAG" "Windows Desktop" "$exe_path"
 
   rm -rf "$stage_root" "$zip_path"
   mkdir -p "$bundle_dir"
-  cp "$exe_path" "$bundle_dir/SuperKidsKarts.exe"
+  cp "$exe_path" "$bundle_dir/SuperTuxKids.exe"
   if [[ -f "$SCRIPT_DIR/README.md" ]]; then
     cp "$SCRIPT_DIR/README.md" "$bundle_dir/README.md"
   fi
 
-  (cd "$stage_root" && zip -q -r "$zip_path" "SuperKidsKarts-windows-x86_64")
+  (cd "$stage_root" && zip -q -r "$zip_path" "SuperTuxKids-windows-x86_64")
   rm -rf "$stage_root"
   echo "    Built: $exe_path"
   echo "    Bundled: $zip_path"
@@ -371,7 +371,7 @@ build_macos() {
   echo ""
   echo "==> [3/4] Exporting macOS (universal arm64 + x86_64)..."
   local out_dir="$DIST_DIR/macos"
-  local zip_path="$out_dir/SuperKidsKarts-macOS.zip"
+  local zip_path="$out_dir/SuperTuxKids-macOS.zip"
 
   mkdir -p "$out_dir"
   rm -f "$zip_path"
@@ -385,7 +385,7 @@ build_android() {
   ensure_android_env
 
   local out_dir="$DIST_DIR/android"
-  local apk_path="$out_dir/SuperKidsKarts.apk"
+  local apk_path="$out_dir/SuperTuxKids.apk"
 
   mkdir -p "$out_dir"
   rm -f "$apk_path" "$apk_path.idsig"
@@ -405,12 +405,12 @@ rm -f "$SUMS_FILE"
 (
   cd "$DIST_DIR"
   for artifact in \
-    "linux/superkidskarts.x86_64" \
-    "linux/SuperKidsKarts-linux-x86_64.tar.gz" \
-    "windows/SuperKidsKarts.exe" \
-    "windows/SuperKidsKarts-windows-x86_64.zip" \
-    "macos/SuperKidsKarts-macOS.zip" \
-    "android/SuperKidsKarts.apk"; do
+    "linux/supertuxkids.x86_64" \
+    "linux/SuperTuxKids-linux-x86_64.tar.gz" \
+    "windows/SuperTuxKids.exe" \
+    "windows/SuperTuxKids-windows-x86_64.zip" \
+    "macos/SuperTuxKids-macOS.zip" \
+    "android/SuperTuxKids.apk"; do
     if [[ -f "$artifact" ]]; then
       sha256sum "$artifact" >> "$SUMS_FILE"
     fi

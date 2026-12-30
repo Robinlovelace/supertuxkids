@@ -52,6 +52,7 @@ const ACCENT_VIOLET := Color(0.38, 0.36, 0.76)
 const ACCENT_SLATE := Color(0.20, 0.26, 0.36)
 const ACCENT_RED := Color(0.78, 0.22, 0.20)
 const ACCENT_GOLD := Color(1.0, 0.82, 0.22)
+const DEFAULT_LAN_NAMES: Array[String] = ["Tux", "Penny", "Wilber", "Puffy"]
 
 const LESSON_CATALOG: Array[Dictionary] = [
 	{
@@ -92,8 +93,8 @@ const LESSON_CATALOG: Array[Dictionary] = [
 	{
 		"id": 6,
 		"title": "6. Backyard Fun Race",
-		"desc": "3-lap race vs Pip & Bumble with power-ups for your Junior RC Badge!",
-		"tag": "Junior RC Badge",
+		"desc": "3-lap race vs Penny & Wilber with power-ups for your Junior Tux Driver badge!",
+		"tag": "Junior Tux Driver",
 		"color": Color(0.96, 0.72, 0.14),
 	},
 ]
@@ -181,6 +182,120 @@ class MenuStarRow:
 				1.6,
 				true
 			)
+
+
+class TuxEmblemWidget:
+	extends Control
+	var _pill_style: StyleBoxFlat
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(216.0, 78.0)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_pill_style = StyleBoxFlat.new()
+		_pill_style.bg_color = Color(0.07, 0.13, 0.24, 0.96)
+		_pill_style.border_color = Color(1.0, 0.82, 0.22, 0.96)
+		_pill_style.set_border_width_all(2)
+		_pill_style.set_corner_radius_all(14)
+
+	static func _ellipse_points(center: Vector2, rx: float, ry: float, segs: int = 24) -> PackedVector2Array:
+		var pts := PackedVector2Array()
+		for i: int in range(segs):
+			var ang: float = TAU * float(i) / float(segs)
+			pts.append(Vector2(center.x + cos(ang) * rx, center.y + sin(ang) * ry))
+		return pts
+
+	func _draw() -> void:
+		var cx_all: float = size.x * 0.5
+		var cy: float = size.y * 0.5
+
+		# Left: cute vector Tux penguin face inside a sunny sky medal
+		var face_c := Vector2(cx_all - 54.0, cy)
+		draw_circle(face_c, 35.0, Color(0.24, 0.72, 0.98, 0.22))
+		draw_circle(face_c, 31.5, Color(0.24, 0.72, 0.98, 0.95))
+		draw_arc(face_c, 31.5, 0.0, TAU, 36, Color(1.0, 1.0, 1.0, 0.95), 2.4, true)
+
+		# Little spiky penguin tuft on crown
+		var tuft := PackedVector2Array([
+			face_c + Vector2(-4.5, -21.0),
+			face_c + Vector2(-1.0, -28.0),
+			face_c + Vector2(2.5, -22.5),
+			face_c + Vector2(6.5, -27.0),
+			face_c + Vector2(7.0, -20.5),
+		])
+		draw_colored_polygon(tuft, Color(0.09, 0.12, 0.18))
+
+		# Glossy black Tux head oval
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(0.0, 1.0), 22.5, 21.5, 28), Color(0.09, 0.12, 0.18))
+		draw_arc(face_c + Vector2(0.0, -2.0), 17.0, -PI * 0.80, -PI * 0.20, 16, Color(0.32, 0.40, 0.52, 0.70), 2.0, true)
+
+		# Snowy white lower cheeks / face mask
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(-8.8, 8.5), 10.2, 8.6, 20), Color(0.98, 0.99, 1.0))
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(8.8, 8.5), 10.2, 8.6, 20), Color(0.98, 0.99, 1.0))
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(0.0, 11.5), 13.5, 7.6, 20), Color(0.98, 0.99, 1.0))
+
+		# Soft rosy cheeks
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(-14.5, 10.5), 3.0, 1.8, 12), Color(1.0, 0.55, 0.64, 0.65))
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(14.5, 10.5), 3.0, 1.8, 12), Color(1.0, 0.55, 0.64, 0.65))
+
+		# Red racing goggles strap, frames, reflective icy lenses & friendly eyes
+		draw_rect(Rect2(face_c + Vector2(-23.0, -7.0), Vector2(46.0, 7.0)), Color(0.56, 0.10, 0.14), true)
+		draw_rect(Rect2(face_c + Vector2(-4.5, -6.0), Vector2(9.0, 5.2)), Color(0.86, 0.12, 0.18), true)
+		var leye: Vector2 = face_c + Vector2(-10.2, -3.5)
+		var reye: Vector2 = face_c + Vector2(10.2, -3.5)
+		for ec: Vector2 in [leye, reye]:
+			draw_circle(ec, 9.6, Color(0.94, 0.16, 0.24))
+			draw_arc(ec, 9.6, 0.0, TAU, 24, Color(1.0, 1.0, 1.0, 0.95), 1.6, true)
+			draw_circle(ec, 6.8, Color(0.84, 0.96, 1.0))
+		# Friendly pupils + eye sparkles
+		draw_circle(leye + Vector2(1.2, 0.5), 3.1, Color(0.06, 0.09, 0.16))
+		draw_circle(reye + Vector2(-1.2, 0.5), 3.1, Color(0.06, 0.09, 0.16))
+		draw_circle(leye + Vector2(2.3, -0.8), 1.2, Color.WHITE)
+		draw_circle(reye + Vector2(-0.1, -0.8), 1.2, Color.WHITE)
+		# Diagonal lens glints
+		draw_line(leye + Vector2(-4.6, -2.5), leye + Vector2(-1.5, -5.0), Color(1.0, 1.0, 1.0, 0.92), 1.8, true)
+		draw_line(reye + Vector2(-4.6, -2.5), reye + Vector2(-1.5, -5.0), Color(1.0, 1.0, 1.0, 0.92), 1.8, true)
+
+		# Bright orange smiling penguin beak
+		var beak_lower := PackedVector2Array([
+			face_c + Vector2(-8.2, 9.5),
+			face_c + Vector2(0.0, 18.2),
+			face_c + Vector2(8.2, 9.5),
+		])
+		draw_colored_polygon(beak_lower, Color(0.90, 0.36, 0.04))
+		var beak_upper := PackedVector2Array([
+			face_c + Vector2(-10.5, 8.2),
+			face_c + Vector2(0.0, 1.5),
+			face_c + Vector2(10.5, 8.2),
+			face_c + Vector2(0.0, 14.8),
+		])
+		draw_colored_polygon(beak_upper, Color(1.0, 0.58, 0.06))
+		var beak_outline := beak_upper.duplicate()
+		beak_outline.append(beak_upper[0])
+		draw_polyline(beak_outline, Color(0.84, 0.30, 0.04), 1.3, true)
+		draw_colored_polygon(_ellipse_points(face_c + Vector2(0.0, 6.2), 4.2, 1.6, 12), Color(1.0, 0.84, 0.36, 0.88))
+
+		# Right: bold STK pill badge
+		var pill_rect := Rect2(Vector2(cx_all - 6.0, cy - 22.0), Vector2(106.0, 44.0))
+		draw_style_box(_pill_style, pill_rect)
+		var font: Font = ThemeDB.fallback_font
+		draw_string(
+			font,
+			Vector2(pill_rect.position.x, pill_rect.position.y + 27.0),
+			"STK",
+			HORIZONTAL_ALIGNMENT_CENTER,
+			pill_rect.size.x,
+			24,
+			Color(1.0, 0.86, 0.28)
+		)
+		draw_string(
+			font,
+			Vector2(pill_rect.position.x, pill_rect.position.y + 39.0),
+			"TUX RACING",
+			HORIZONTAL_ALIGNMENT_CENTER,
+			pill_rect.size.x,
+			9,
+			Color(0.76, 0.90, 1.0)
+		)
 
 
 class RacingStripeBar:
@@ -773,7 +888,7 @@ func update_lan_lobby(lobby_state: Dictionary) -> void:
 	else:
 		for idx: int in range(players.size()):
 			var p: Variant = players[idx]
-			var pname: String = "Player %d" % (idx + 1)
+			var pname: String = DEFAULT_LAN_NAMES[posmod(idx, DEFAULT_LAN_NAMES.size())]
 			var role_tag: String = "HOST" if idx == 0 else "READY"
 			if p is Dictionary:
 				var pd: Dictionary = p as Dictionary
@@ -817,7 +932,7 @@ func update_lan_lobby(lobby_state: Dictionary) -> void:
 	var rooms: Array = lobby_state.get("discovered_rooms", []) as Array
 	if rooms.is_empty():
 		var none_lbl := Label.new()
-		none_lbl.text = "Searching home Wi-Fi for SuperKidsKarts rooms..."
+		none_lbl.text = "Searching home Wi-Fi for Super Tux Kids (STK) rooms..."
 		none_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		none_lbl.add_theme_font_size_override("font_size", 13)
 		none_lbl.add_theme_color_override("font_color", TEXT_MUTED)
@@ -949,19 +1064,23 @@ func _build_title_screen() -> Control:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	container.add_child(center)
 
-	var card := _make_glass_panel(32, 32, 26, 26)
+	var card := _make_glass_panel(32, 32, 18, 22)
 	card.custom_minimum_size = Vector2(580.0, 0.0)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 10)
 	card.add_child(vbox)
 
+	var emblem_center := CenterContainer.new()
+	emblem_center.add_child(TuxEmblemWidget.new())
+	vbox.add_child(emblem_center)
+
 	var title_lbl := Label.new()
-	title_lbl.text = "SuperKidsKarts"
+	title_lbl.text = "Super Tux Kids"
 	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title_lbl.add_theme_font_size_override("font_size", 46)
+	title_lbl.add_theme_font_size_override("font_size", 44)
 	title_lbl.add_theme_color_override("font_color", Color.WHITE)
 	title_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
 	title_lbl.add_theme_constant_override("shadow_offset_y", 3)
@@ -972,13 +1091,13 @@ func _build_title_screen() -> Control:
 	vbox.add_child(stripe_center)
 
 	var tagline := Label.new()
-	tagline.text = "Learn Real RC Driving & Race Together!"
+	tagline.text = "STK - Learn Real RC Driving & Race with Tux!"
 	tagline.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tagline.add_theme_font_size_override("font_size", 17)
 	tagline.add_theme_color_override("font_color", Color(0.76, 0.90, 1.0))
 	vbox.add_child(tagline)
 
-	# Star total & Junior RC Driver Badge strip
+	# Star total & Junior Tux Driver Badge strip
 	var prog_hbox := HBoxContainer.new()
 	prog_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	prog_hbox.add_theme_constant_override("separation", 12)
@@ -1009,13 +1128,13 @@ func _build_title_screen() -> Control:
 	prog_hbox.add_child(_title_badge_panel)
 
 	_title_badge_lbl = Label.new()
-	_title_badge_lbl.text = "Finish RC School for Junior RC Badge"
+	_title_badge_lbl.text = "Finish Tux RC School for Junior Tux Driver"
 	_title_badge_lbl.add_theme_font_size_override("font_size", 12)
 	_title_badge_lbl.add_theme_color_override("font_color", TEXT_MUTED)
 	_title_badge_panel.add_child(_title_badge_lbl)
 
-	# Big inviting Primary CTA: RC School
-	var rc_btn := _make_button("RC School (Learn to Drive!)", ACCENT_GREEN, 22, Vector2(0.0, 62.0))
+	# Big inviting Primary CTA: Tux RC School
+	var rc_btn := _make_button("Tux RC School (Learn to Drive!)", ACCENT_GREEN, 22, Vector2(0.0, 58.0))
 	rc_btn.pressed.connect(func() -> void:
 		_click()
 		show_screen("lesson_picker")
@@ -1091,7 +1210,7 @@ func _build_lesson_picker_screen() -> Control:
 	hdr.add_child(back_btn)
 
 	var title_lbl := Label.new()
-	title_lbl.text = "RC Driving School"
+	title_lbl.text = "Tux RC Driving School"
 	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_lbl.add_theme_font_size_override("font_size", 28)
 	title_lbl.add_theme_color_override("font_color", Color.WHITE)
@@ -1658,10 +1777,10 @@ func _build_lan_lobby_screen() -> Control:
 	hdr.add_child(name_lbl)
 
 	_lan_name_edit = LineEdit.new()
-	_lan_name_edit.text = "Driver"
-	_lan_name_edit.placeholder_text = "Player Name"
+	_lan_name_edit.text = DEFAULT_LAN_NAMES[0]
+	_lan_name_edit.placeholder_text = "Tux, Penny, Wilber, Puffy"
 	_lan_name_edit.max_length = 16
-	_lan_name_edit.custom_minimum_size = Vector2(170.0, 38.0)
+	_lan_name_edit.custom_minimum_size = Vector2(190.0, 38.0)
 	hdr.add_child(_lan_name_edit)
 
 	# Two-column Host / Join layout
@@ -1968,7 +2087,7 @@ func _build_results_screen() -> Control:
 	_res_badge_banner.add_theme_stylebox_override("panel", b_st)
 	_res_badge_banner.visible = false
 	var b_lbl := Label.new()
-	b_lbl.text = "NEW BADGE UNLOCKED: JUNIOR RC DRIVER!"
+	b_lbl.text = "NEW BADGE UNLOCKED: JUNIOR TUX DRIVER!"
 	b_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	b_lbl.add_theme_font_size_override("font_size", 16)
 	b_lbl.add_theme_color_override("font_color", Color(1.0, 0.95, 0.72))
@@ -2234,7 +2353,7 @@ func _build_parent_corner_screen() -> Control:
 	# 7. Reset Progress (safe 2-click confirmation)
 	var rst_row := _make_setting_row(
 		"Reset Driving School Progress",
-		"Clears earned stars and Junior RC Driver badge for a fresh start."
+		"Clears earned stars and Junior Tux Driver badge for a fresh start."
 	)
 	list.add_child(rst_row["panel"] as Control)
 	_pc_reset_btn = _make_button("Reset Progress", ACCENT_RED, 14, Vector2(200.0, 38.0))
@@ -2278,12 +2397,12 @@ func _refresh_title_progress() -> void:
 		total += s
 	_title_stars_lbl.text = "%d / 18 Stars" % total
 	if _junior_driver_badge:
-		_title_badge_lbl.text = "JUNIOR RC DRIVER BADGE"
+		_title_badge_lbl.text = "JUNIOR TUX DRIVER BADGE"
 		_title_badge_lbl.add_theme_color_override("font_color", Color(1.0, 0.96, 0.72))
 		_title_badge_style.bg_color = Color(0.56, 0.38, 0.06, 0.94)
 		_title_badge_style.border_color = ACCENT_GOLD
 	else:
-		_title_badge_lbl.text = "Finish Lesson 6 for Junior RC Badge"
+		_title_badge_lbl.text = "Finish Lesson 6 for Junior Tux Driver"
 		_title_badge_lbl.add_theme_color_override("font_color", TEXT_MUTED)
 		_title_badge_style.bg_color = Color(0.14, 0.19, 0.28, 0.90)
 		_title_badge_style.border_color = Color(0.46, 0.56, 0.70, 0.55)
@@ -2298,7 +2417,7 @@ func _refresh_lesson_picker() -> void:
 	_lp_total_stars_lbl.text = "%d / 18 Stars" % total
 	var unlock_all: bool = bool(_parent_settings["unlock_all"])
 	if _junior_driver_badge:
-		_lp_badge_lbl.text = "Junior RC Driver Badge Earned!"
+		_lp_badge_lbl.text = "Junior Tux Driver Badge Earned!"
 	elif unlock_all:
 		_lp_badge_lbl.text = "All lessons unlocked via Parent Corner"
 	else:
@@ -2670,7 +2789,7 @@ func _click() -> void:
 
 func _get_lan_player_name() -> String:
 	var n: String = _lan_name_edit.text.strip_edges() if _lan_name_edit != null else ""
-	return "Driver" if n.is_empty() else n
+	return DEFAULT_LAN_NAMES[0] if n.is_empty() else n
 
 
 func _emit_lan_lobby_config() -> void:

@@ -60,7 +60,8 @@ jobs:
             udevadm verify packaging/70-edgetx-t12.rules
           fi
           sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
-          desktop-file-validate packaging/superkidskarts.desktop
+          test ! -e packaging/superkidskarts.desktop
+          desktop-file-validate packaging/supertuxkids.desktop
 
       - name: Import Godot project and run headless unit tests
         run: |
@@ -191,35 +192,35 @@ jobs:
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: superkidskarts-linux-x86_64
-          path: dist/linux/SuperKidsKarts-linux-x86_64.tar.gz
+          name: supertuxkids-linux-x86_64
+          path: dist/linux/SuperTuxKids-linux-x86_64.tar.gz
           if-no-files-found: error
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: superkidskarts-windows-x86_64
-          path: dist/windows/SuperKidsKarts-windows-x86_64.zip
+          name: supertuxkids-windows-x86_64
+          path: dist/windows/SuperTuxKids-windows-x86_64.zip
           if-no-files-found: error
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: superkidskarts-macos-universal
-          path: dist/macos/SuperKidsKarts-macOS.zip
+          name: supertuxkids-macos-universal
+          path: dist/macos/SuperTuxKids-macOS.zip
           if-no-files-found: error
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
-          name: superkidskarts-android-apk
-          path: dist/android/SuperKidsKarts.apk
+          name: supertuxkids-android-apk
+          path: dist/android/SuperTuxKids.apk
           if-no-files-found: error
 
       - name: Upload SHA-256 checksums
         uses: actions/upload-artifact@v4
         with:
-          name: superkidskarts-checksums
+          name: supertuxkids-checksums
           path: dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -231,15 +232,15 @@ jobs:
       - name: Download Windows artifact
         uses: actions/download-artifact@v4
         with:
-          name: superkidskarts-windows-x86_64
+          name: supertuxkids-windows-x86_64
           path: dist-win
 
       - name: Extract and run headless smoke tests on Windows
         shell: pwsh
         run: |
-          Expand-Archive -Path dist-win/SuperKidsKarts-windows-x86_64.zip -DestinationPath dist-win/unpacked -Force
-          $exe = Get-ChildItem -Path dist-win/unpacked -Recurse -Filter "SuperKidsKarts.exe" | Select-Object -First 1
-          if (-not $exe) { throw "SuperKidsKarts.exe not found in zip" }
+          Expand-Archive -Path dist-win/SuperTuxKids-windows-x86_64.zip -DestinationPath dist-win/unpacked -Force
+          $exe = Get-ChildItem -Path dist-win/unpacked -Recurse -Filter "SuperTuxKids.exe" | Select-Object -First 1
+          if (-not $exe) { throw "SuperTuxKids.exe not found in zip" }
 
           $quitProc = Start-Process -FilePath $exe.FullName -ArgumentList @("--headless", "--quit") -NoNewWindow -PassThru
           if (-not $quitProc.WaitForExit(30000)) {
@@ -282,14 +283,14 @@ jobs:
       - name: Download macOS artifact
         uses: actions/download-artifact@v4
         with:
-          name: superkidskarts-macos-universal
+          name: supertuxkids-macos-universal
           path: dist-mac
 
       - name: Verify Mach-O universal architectures, ad-hoc sign, and run headless smoke tests
         run: |
-          unzip -q dist-mac/SuperKidsKarts-macOS.zip -d dist-mac/unpacked
-          APP="dist-mac/unpacked/SuperKidsKarts.app"
-          BIN="$APP/Contents/MacOS/SuperKidsKarts"
+          unzip -q dist-mac/SuperTuxKids-macOS.zip -d dist-mac/unpacked
+          APP="dist-mac/unpacked/Super Tux Kids.app"
+          BIN="$APP/Contents/MacOS/Super Tux Kids"
           plutil -lint "$APP/Contents/Info.plist"
           lipo -info "$BIN"
           codesign --force --deep --sign - "$APP"
@@ -330,8 +331,8 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/SuperKidsKarts-linux-x86_64.tar.gz
-            release-assets/SuperKidsKarts-windows-x86_64.zip
-            release-assets/SuperKidsKarts-macOS.zip
-            release-assets/SuperKidsKarts.apk
+            release-assets/SuperTuxKids-linux-x86_64.tar.gz
+            release-assets/SuperTuxKids-windows-x86_64.zip
+            release-assets/SuperTuxKids-macOS.zip
+            release-assets/SuperTuxKids.apk
             release-assets/SHA256SUMS.txt

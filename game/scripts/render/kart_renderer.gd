@@ -1,11 +1,12 @@
 class_name KartRenderer
 extends Node3D
 
-## Procedural 3D toy RC kart & power-up VFX renderer for SuperKidsKarts.
+## Procedural 3D toy RC kart, Tux penguin driver & power-up VFX renderer for Super Tux Kids (STK).
 ## Manages up to 4 karts dynamically from RaceWorld.karts:
 ##   - Expressive chunky toy RC car silhouette (SimConstants Red/Blue/Yellow/Green palettes,
-##     white racing stripe, razor-sharp procedural ImageTexture roof number 1-4, helmeted
-##     driver, black roll bar, rear spoiler, silver RC antenna whip with coloured tip)
+##     white racing stripe, razor-sharp procedural ImageTexture roof number 1-4, adorable 3D
+##     Tux penguin driver with glossy black head/body, snowy white belly & cheeks, orange beak,
+##     flippers, palette racing helmet/goggles & scarf, black roll bar, rear spoiler, silver RC antenna)
 ##   - 4 chunky tyres: front 2 turn visibly with kart.steer_angle; all 4 spin with wheel_spin
 ##   - Expressive decoupled visual chassis roll/pitch (kart.roll_rad, kart.pitch_rad)
 ##   - Bright emissive white LED headlights + translucent additive twin light cones
@@ -39,6 +40,7 @@ void fragment() {
 """
 
 var fast_mode: bool = false
+var _first_person_kart_id: int = -1
 
 # Active kart visuals indexed by kart_id (Dictionary int -> Dictionary)
 var _kart_visuals: Dictionary = {}
@@ -70,6 +72,20 @@ func set_fast_mode(enabled: bool) -> void:
 		_apply_shadow_mode(vis["root"] as Node3D, not fast_mode)
 
 
+## Configure which kart_id (if any) is currently viewed from First-Person (FPV) mode.
+## Pass -1 to disable FPV cockpit/rear mesh hiding and immediately restore all meshes.
+func set_first_person_kart(kart_id: int) -> void:
+	_first_person_kart_id = kart_id
+	for key: Variant in _kart_visuals.keys():
+		var vis: Dictionary = _kart_visuals[key] as Dictionary
+		_apply_fpv_visibility(vis, int(key) == _first_person_kart_id)
+
+
+## Return the currently active First-Person kart_id, or -1 if FPV hiding is disabled.
+func get_first_person_kart() -> int:
+	return _first_person_kart_id
+
+
 ## Return the root Node3D for a given kart_id (or null if not present).
 func get_kart_node(kart_id: int) -> Node3D:
 	if _kart_visuals.has(kart_id):
@@ -79,6 +95,7 @@ func get_kart_node(kart_id: int) -> Node3D:
 
 ## Remove all active kart visuals cleanly.
 func clear_karts() -> void:
+	_first_person_kart_id = -1
 	for key: Variant in _kart_visuals.keys():
 		var vis: Dictionary = _kart_visuals[key] as Dictionary
 		var root: Node3D = vis["root"] as Node3D
@@ -181,14 +198,39 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 	metal_mat.roughness = 0.24
 
 	var helmet_mat := StandardMaterial3D.new()
-	helmet_mat.albedo_color = trim_col
-	helmet_mat.roughness = 0.20
-	helmet_mat.metallic = 0.06
+	helmet_mat.albedo_color = body_col
+	helmet_mat.roughness = 0.22
+	helmet_mat.metallic = 0.08
+
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = trim_col
+	trim_mat.roughness = 0.24
+	trim_mat.metallic = 0.06
 
 	var visor_mat := StandardMaterial3D.new()
-	visor_mat.albedo_color = Color(0.08, 0.11, 0.16)
-	visor_mat.roughness = 0.14
-	visor_mat.metallic = 0.55
+	visor_mat.albedo_color = Color(0.12, 0.22, 0.34)
+	visor_mat.roughness = 0.12
+	visor_mat.metallic = 0.58
+
+	var tux_black_mat := StandardMaterial3D.new()
+	tux_black_mat.albedo_color = Color(0.07, 0.08, 0.11)
+	tux_black_mat.roughness = 0.24
+	tux_black_mat.metallic = 0.06
+
+	var tux_white_mat := StandardMaterial3D.new()
+	tux_white_mat.albedo_color = Color(0.99, 0.99, 1.0)
+	tux_white_mat.roughness = 0.34
+
+	var tux_beak_mat := StandardMaterial3D.new()
+	tux_beak_mat.albedo_color = Color(1.0, 0.56, 0.06)
+	tux_beak_mat.emission_enabled = true
+	tux_beak_mat.emission = Color(1.0, 0.48, 0.04)
+	tux_beak_mat.emission_energy_multiplier = 0.14
+	tux_beak_mat.roughness = 0.28
+
+	var tux_pupil_mat := StandardMaterial3D.new()
+	tux_pupil_mat.albedo_color = Color(0.03, 0.04, 0.06)
+	tux_pupil_mat.roughness = 0.10
 
 	# 1. Chunky toy RC car body shell (local -Z = nose/forward, +Z = tail, -X = left, +X = right)
 	_add_box(chassis, Vector3(0.94, 0.15, 1.70), Vector3(0.0, 0.21, 0.02), dark_mat, true)
@@ -202,38 +244,255 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 	# Sidepods
 	_add_box(chassis, Vector3(0.18, 0.20, 0.88), Vector3(-0.50, 0.31, 0.04), accent_mat, true)
 	_add_box(chassis, Vector3(0.18, 0.20, 0.88), Vector3(0.50, 0.31, 0.04), accent_mat, true)
-	# Crisp white centre racing stripe along hood & deck
-	_add_box(chassis, Vector3(0.20, 0.024, 1.44), Vector3(0.0, 0.515, -0.10), white_mat, false)
+	# Crisp white centre racing stripe flush along deck and tapered nose cone
+	_add_box(chassis, Vector3(0.20, 0.024, 1.18), Vector3(0.0, 0.515, 0.03), white_mat, false)
+	_add_box(chassis, Vector3(0.20, 0.022, 0.36), Vector3(0.0, 0.445, -0.72), white_mat, false)
 
-	# 2. Razor-sharp procedural ImageTexture roof/hood number plate (1-4)
+	# 2. Razor-sharp procedural ImageTexture circular roof/hood number roundel (1-4)
 	var num_tex: ImageTexture = _make_kart_number_texture(num_str, body_col)
 	var num_mat := StandardMaterial3D.new()
 	num_mat.albedo_texture = num_tex
+	num_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	num_mat.roughness = 0.42
 	num_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	var num_plane := PlaneMesh.new()
-	num_plane.size = Vector2(0.56, 0.56)
+	num_plane.size = Vector2(0.52, 0.52)
 	var num_mi := MeshInstance3D.new()
 	num_mi.name = "NumberPlate"
 	num_mi.mesh = num_plane
 	num_mi.material_override = num_mat
-	num_mi.position = Vector3(0.0, 0.532, -0.44)
+	num_mi.position = Vector3(0.0, 0.532, -0.34)
 	num_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	chassis.add_child(num_mi)
 
-	# 3. Cute helmeted driver head + cockpit seat + dark visor
-	_add_box(chassis, Vector3(0.48, 0.34, 0.44), Vector3(0.0, 0.58, 0.20), dark_mat, true)
+	# 3. Adorable 3D Tux Penguin driver + cockpit seat + palette racing helmet/goggles & scarf
+	#    (ALL driver & cockpit meshes registered in fpv_hidden_nodes for 100% unobstructed FPV!)
+	var fpv_hidden_nodes: Array[Node3D] = []
+	var driver_seat: MeshInstance3D = _add_box(chassis, Vector3(0.48, 0.26, 0.16), Vector3(0.0, 0.58, 0.31), dark_mat, true)
+	driver_seat.name = "DriverSeat"
+	fpv_hidden_nodes.append(driver_seat)
+
+	var tux_driver := Node3D.new()
+	tux_driver.name = "TuxDriver"
+	tux_driver.position = Vector3(0.0, 0.51, 0.14)
+	chassis.add_child(tux_driver)
+	fpv_hidden_nodes.append(tux_driver)
+
+	# Plump glossy black penguin body + snowy white belly oval
+	var tux_body_m := SphereMesh.new()
+	tux_body_m.radius = 0.23
+	tux_body_m.height = 0.44
+	tux_body_m.radial_segments = 16
+	tux_body_m.rings = 10
+	var tux_body := MeshInstance3D.new()
+	tux_body.name = "TuxBody"
+	tux_body.mesh = tux_body_m
+	tux_body.material_override = tux_black_mat
+	tux_body.position = Vector3(0.0, 0.14, 0.01)
+	tux_body.scale = Vector3(1.06, 0.94, 0.92)
+	tux_driver.add_child(tux_body)
+	fpv_hidden_nodes.append(tux_body)
+
+	var tux_belly_m := SphereMesh.new()
+	tux_belly_m.radius = 0.19
+	tux_belly_m.height = 0.36
+	tux_belly_m.radial_segments = 14
+	tux_belly_m.rings = 8
+	var tux_belly := MeshInstance3D.new()
+	tux_belly.name = "TuxBelly"
+	tux_belly.mesh = tux_belly_m
+	tux_belly.material_override = tux_white_mat
+	tux_belly.position = Vector3(0.0, 0.13, -0.10)
+	tux_belly.scale = Vector3(0.92, 0.92, 0.62)
+	tux_belly.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tux_driver.add_child(tux_belly)
+	fpv_hidden_nodes.append(tux_belly)
+
+	# Palette-coloured racing scarf collar & fluttering tail accent
+	var scarf_collar_m := CylinderMesh.new()
+	scarf_collar_m.top_radius = 0.195
+	scarf_collar_m.bottom_radius = 0.215
+	scarf_collar_m.height = 0.072
+	scarf_collar_m.radial_segments = 14
+	var tux_scarf := MeshInstance3D.new()
+	tux_scarf.name = "TuxScarf"
+	tux_scarf.mesh = scarf_collar_m
+	tux_scarf.material_override = helmet_mat
+	tux_scarf.position = Vector3(0.0, 0.30, 0.0)
+	tux_scarf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tux_driver.add_child(tux_scarf)
+	fpv_hidden_nodes.append(tux_scarf)
+
+	var scarf_tail: MeshInstance3D = _add_box(tux_driver, Vector3(0.11, 0.036, 0.25), Vector3(-0.13, 0.29, 0.18), helmet_mat, false)
+	scarf_tail.name = "TuxScarfTail"
+	scarf_tail.rotation_degrees = Vector3(10.0, -18.0, 0.0)
+	fpv_hidden_nodes.append(scarf_tail)
+
+	var scarf_trim: MeshInstance3D = _add_box(tux_driver, Vector3(0.115, 0.040, 0.07), Vector3(-0.16, 0.28, 0.27), trim_mat, false)
+	scarf_trim.name = "TuxScarfTrim"
+	scarf_trim.rotation_degrees = Vector3(10.0, -18.0, 0.0)
+	fpv_hidden_nodes.append(scarf_trim)
+
+	# Glossy black penguin head
+	var tux_head_m := SphereMesh.new()
+	tux_head_m.radius = 0.225
+	tux_head_m.height = 0.43
+	tux_head_m.radial_segments = 16
+	tux_head_m.rings = 10
+	var tux_head := MeshInstance3D.new()
+	tux_head.name = "TuxHead"
+	tux_head.mesh = tux_head_m
+	tux_head.material_override = tux_black_mat
+	tux_head.position = Vector3(0.0, 0.46, -0.01)
+	tux_driver.add_child(tux_head)
+	fpv_hidden_nodes.append(tux_head)
+
+	# Snowy white cheek patches flanking the beak
+	var cheek_m := SphereMesh.new()
+	cheek_m.radius = 0.098
+	cheek_m.height = 0.175
+	cheek_m.radial_segments = 12
+	cheek_m.rings = 8
+	for cx: float in [-0.096, 0.096]:
+		var cheek := MeshInstance3D.new()
+		cheek.name = "TuxCheekLeft" if cx < 0.0 else "TuxCheekRight"
+		cheek.mesh = cheek_m
+		cheek.material_override = tux_white_mat
+		cheek.position = Vector3(cx, 0.415, -0.155)
+		cheek.scale = Vector3(0.95, 0.88, 0.68)
+		cheek.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tux_driver.add_child(cheek)
+		fpv_hidden_nodes.append(cheek)
+
+	# Friendly big cartoon white-and-black penguin eyes with bright sparkle highlights
+	var eye_w_m := SphereMesh.new()
+	eye_w_m.radius = 0.060
+	eye_w_m.height = 0.130
+	eye_w_m.radial_segments = 12
+	eye_w_m.rings = 8
+	var eye_p_m := SphereMesh.new()
+	eye_p_m.radius = 0.034
+	eye_p_m.height = 0.072
+	eye_p_m.radial_segments = 10
+	eye_p_m.rings = 6
+	var eye_s_m := SphereMesh.new()
+	eye_s_m.radius = 0.013
+	eye_s_m.height = 0.026
+	eye_s_m.radial_segments = 8
+	eye_s_m.rings = 4
+	for ex: float in [-1.0, 1.0]:
+		var side_tag: String = "Left" if ex < 0.0 else "Right"
+		var ew := MeshInstance3D.new()
+		ew.name = "TuxEyeWhite%s" % side_tag
+		ew.mesh = eye_w_m
+		ew.material_override = tux_white_mat
+		ew.position = Vector3(ex * 0.076, 0.495, -0.192)
+		ew.scale = Vector3(0.88, 1.08, 0.62)
+		ew.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tux_driver.add_child(ew)
+		fpv_hidden_nodes.append(ew)
+
+		var ep := MeshInstance3D.new()
+		ep.name = "TuxEyePupil%s" % side_tag
+		ep.mesh = eye_p_m
+		ep.material_override = tux_pupil_mat
+		ep.position = Vector3(ex * 0.072, 0.495, -0.226)
+		ep.scale = Vector3(0.90, 1.05, 0.60)
+		ep.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tux_driver.add_child(ep)
+		fpv_hidden_nodes.append(ep)
+
+		var es := MeshInstance3D.new()
+		es.name = "TuxEyeSparkle%s" % side_tag
+		es.mesh = eye_s_m
+		es.material_override = tux_white_mat
+		es.position = Vector3(ex * 0.060, 0.514, -0.244)
+		es.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tux_driver.add_child(es)
+		fpv_hidden_nodes.append(es)
+
+	# Bright sunny orange wedge beak pointing cleanly forward (-Z)
+	var beak_m := CylinderMesh.new()
+	beak_m.top_radius = 0.016
+	beak_m.bottom_radius = 0.096
+	beak_m.height = 0.22
+	beak_m.radial_segments = 4
+	var tux_beak := MeshInstance3D.new()
+	tux_beak.name = "TuxBeak"
+	tux_beak.mesh = beak_m
+	tux_beak.material_override = tux_beak_mat
+	tux_beak.position = Vector3(0.0, 0.41, -0.275)
+	tux_beak.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	tux_beak.scale = Vector3(1.22, 1.0, 0.56)
+	tux_beak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tux_driver.add_child(tux_beak)
+	fpv_hidden_nodes.append(tux_beak)
+
+	# Snug open-face palette-matched racing helmet cap + white crown stripe
+	# (Note: SphereMesh is_hemisphere=true uses height as the dome height alone!)
 	var helmet_m := SphereMesh.new()
-	helmet_m.radius = 0.24
-	helmet_m.height = 0.46
+	helmet_m.radius = 0.222
+	helmet_m.height = 0.175
+	helmet_m.is_hemisphere = true
 	helmet_m.radial_segments = 16
 	helmet_m.rings = 10
 	var helmet := MeshInstance3D.new()
+	helmet.name = "DriverHelmet"
 	helmet.mesh = helmet_m
 	helmet.material_override = helmet_mat
-	helmet.position = Vector3(0.0, 0.88, 0.14)
-	chassis.add_child(helmet)
-	_add_box(chassis, Vector3(0.32, 0.12, 0.12), Vector3(0.0, 0.89, -0.06), visor_mat, false)
+	helmet.position = Vector3(0.0, 0.515, 0.015)
+	helmet.rotation_degrees.x = 24.0
+	tux_driver.add_child(helmet)
+	fpv_hidden_nodes.append(helmet)
+
+	var helmet_stripe: MeshInstance3D = _add_box(tux_driver, Vector3(0.064, 0.026, 0.22), Vector3(0.0, 0.675, 0.065), white_mat, false)
+	helmet_stripe.name = "DriverHelmetStripe"
+	helmet_stripe.rotation_degrees.x = 22.0
+	fpv_hidden_nodes.append(helmet_stripe)
+
+	# Sporty racing goggles perched on the helmet brow (trim strap + twin glossy lenses)
+	var visor: MeshInstance3D = _add_box(tux_driver, Vector3(0.32, 0.078, 0.10), Vector3(0.0, 0.585, -0.155), trim_mat, false)
+	visor.name = "DriverVisor"
+	visor.rotation_degrees.x = -12.0
+	fpv_hidden_nodes.append(visor)
+
+	for gx: float in [-0.078, 0.078]:
+		var lens: MeshInstance3D = _add_box(tux_driver, Vector3(0.11, 0.056, 0.04), Vector3(gx, 0.585, -0.198), visor_mat, false)
+		lens.name = "TuxGoggleLensLeft" if gx < 0.0 else "TuxGoggleLensRight"
+		lens.rotation_degrees.x = -12.0
+		fpv_hidden_nodes.append(lens)
+
+	# Little glossy black penguin flippers reaching forward toward a compact toy steering wheel
+	var flipper_m := SphereMesh.new()
+	flipper_m.radius = 0.062
+	flipper_m.height = 0.30
+	flipper_m.radial_segments = 10
+	flipper_m.rings = 6
+	for fx: float in [-1.0, 1.0]:
+		var flipper := MeshInstance3D.new()
+		flipper.name = "TuxFlipperLeft" if fx < 0.0 else "TuxFlipperRight"
+		flipper.mesh = flipper_m
+		flipper.material_override = tux_black_mat
+		flipper.position = Vector3(fx * 0.215, 0.155, -0.10)
+		flipper.rotation_degrees = Vector3(-68.0, fx * 22.0, fx * -16.0)
+		flipper.scale = Vector3(0.55, 1.0, 0.85)
+		tux_driver.add_child(flipper)
+		fpv_hidden_nodes.append(flipper)
+
+	var wheel_m := CylinderMesh.new()
+	wheel_m.top_radius = 0.105
+	wheel_m.bottom_radius = 0.105
+	wheel_m.height = 0.032
+	wheel_m.radial_segments = 12
+	var steer_wheel := MeshInstance3D.new()
+	steer_wheel.name = "TuxSteeringWheel"
+	steer_wheel.mesh = wheel_m
+	steer_wheel.material_override = dark_mat
+	steer_wheel.position = Vector3(0.0, 0.12, -0.24)
+	steer_wheel.rotation_degrees.x = 56.0
+	steer_wheel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tux_driver.add_child(steer_wheel)
+	fpv_hidden_nodes.append(steer_wheel)
 
 	# 4. Black roll bar arching behind the helmet
 	var roll_post_m := CylinderMesh.new()
@@ -243,34 +502,49 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 	roll_post_m.radial_segments = 8
 	for rx: float in [-0.26, 0.26]:
 		var rp := MeshInstance3D.new()
+		rp.name = "RollBarLeft" if rx < 0.0 else "RollBarRight"
 		rp.mesh = roll_post_m
 		rp.material_override = dark_mat
 		rp.position = Vector3(rx, 0.78, 0.42)
 		chassis.add_child(rp)
+		fpv_hidden_nodes.append(rp)
 	var roll_bar_m := CylinderMesh.new()
 	roll_bar_m.top_radius = 0.038
 	roll_bar_m.bottom_radius = 0.038
 	roll_bar_m.height = 0.56
 	roll_bar_m.radial_segments = 8
 	var rb := MeshInstance3D.new()
+	rb.name = "RollBarTop"
 	rb.mesh = roll_bar_m
 	rb.material_override = dark_mat
 	rb.position = Vector3(0.0, 1.04, 0.42)
 	rb.rotation_degrees.z = 90.0
 	chassis.add_child(rb)
+	fpv_hidden_nodes.append(rb)
 
 	# 5. Chunky rear spoiler + wing struts + endplates
-	_add_box(chassis, Vector3(0.07, 0.30, 0.14), Vector3(-0.34, 0.60, 0.72), dark_mat, true)
-	_add_box(chassis, Vector3(0.07, 0.30, 0.14), Vector3(0.34, 0.60, 0.72), dark_mat, true)
-	_add_box(chassis, Vector3(1.04, 0.08, 0.28), Vector3(0.0, 0.76, 0.76), body_mat, true)
-	_add_box(chassis, Vector3(0.06, 0.20, 0.32), Vector3(-0.52, 0.76, 0.76), white_mat, false)
-	_add_box(chassis, Vector3(0.06, 0.20, 0.32), Vector3(0.52, 0.76, 0.76), white_mat, false)
+	var strut_l: MeshInstance3D = _add_box(chassis, Vector3(0.07, 0.30, 0.14), Vector3(-0.34, 0.60, 0.72), dark_mat, true)
+	strut_l.name = "SpoilerStrutLeft"
+	fpv_hidden_nodes.append(strut_l)
+	var strut_r: MeshInstance3D = _add_box(chassis, Vector3(0.07, 0.30, 0.14), Vector3(0.34, 0.60, 0.72), dark_mat, true)
+	strut_r.name = "SpoilerStrutRight"
+	fpv_hidden_nodes.append(strut_r)
+	var wing: MeshInstance3D = _add_box(chassis, Vector3(1.04, 0.08, 0.28), Vector3(0.0, 0.76, 0.76), body_mat, true)
+	wing.name = "SpoilerWing"
+	fpv_hidden_nodes.append(wing)
+	var ep_l: MeshInstance3D = _add_box(chassis, Vector3(0.06, 0.20, 0.32), Vector3(-0.52, 0.76, 0.76), white_mat, false)
+	ep_l.name = "SpoilerEndplateLeft"
+	fpv_hidden_nodes.append(ep_l)
+	var ep_r: MeshInstance3D = _add_box(chassis, Vector3(0.06, 0.20, 0.32), Vector3(0.52, 0.76, 0.76), white_mat, false)
+	ep_r.name = "SpoilerEndplateRight"
+	fpv_hidden_nodes.append(ep_r)
 
 	# 6. Silver RC antenna whip with bright coloured tip (subtly sways with speed & steer!)
 	var antenna_pivot := Node3D.new()
 	antenna_pivot.name = "AntennaPivot"
 	antenna_pivot.position = Vector3(-0.36, 0.50, 0.52)
 	chassis.add_child(antenna_pivot)
+	fpv_hidden_nodes.append(antenna_pivot)
 
 	var whip_m := CylinderMesh.new()
 	whip_m.top_radius = 0.012
@@ -442,11 +716,13 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 	if fast_mode:
 		_apply_shadow_mode(root, false)
 
-	return {
+	var vis_dict: Dictionary = {
 		"kart_id": kart_id,
 		"palette_index": palette_index,
 		"root": root,
 		"chassis": chassis,
+		"tux_driver": tux_driver,
+		"fpv_hidden_nodes": fpv_hidden_nodes,
 		"fl_pivot": fl_pivot,
 		"fr_pivot": fr_pivot,
 		"wheel_spins": wheel_spins,
@@ -467,6 +743,15 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 		"magnet_vfx": magnet_vfx,
 		"magnet_arc_root": magnet_vfx["arc_root"],
 	}
+	_apply_fpv_visibility(vis_dict, kart_id == _first_person_kart_id)
+	return vis_dict
+
+
+func _apply_fpv_visibility(vis: Dictionary, hide_cockpit: bool) -> void:
+	var hidden_list: Array = vis.get("fpv_hidden_nodes", []) as Array
+	for item: Variant in hidden_list:
+		if item is Node3D:
+			(item as Node3D).visible = not hide_cockpit
 
 
 # ==============================================================================
@@ -495,6 +780,11 @@ func _update_kart_visual(
 	# Front wheel Ackermann visual steering (+steer_angle = car-RIGHT => -Y rot)
 	(vis["fl_pivot"] as Node3D).rotation.y = -kart.steer_angle
 	(vis["fr_pivot"] as Node3D).rotation.y = -kart.steer_angle
+
+	# Expressive Tux penguin looks subtly into corners while steering
+	var tux_driver: Node3D = vis.get("tux_driver", null) as Node3D
+	if tux_driver != null:
+		tux_driver.rotation.y = clampf(-kart.steer_angle * 0.36, -0.24, 0.24)
 
 	# Spin all 4 tyres around local X axis
 	var wheel_spins: Array = vis["wheel_spins"] as Array
@@ -543,11 +833,14 @@ func _update_kart_visual(
 		(vis["right_outline_mat"] as StandardMaterial3D).albedo_color.a = r_alpha * 0.92
 		(vis["right_fill_mat"] as StandardMaterial3D).albedo_color.a = r_alpha
 
-	# Sync all 4 power-up VFX
+	var is_fpv: bool = (kart.kart_id == _first_person_kart_id)
+	_apply_fpv_visibility(vis, is_fpv)
+
+	# Sync all 4 power-up VFX (keeping FPV cockpit view crystal-clear!)
 	_sync_turbo_vfx(vis["turbo_vfx"] as Dictionary, kart, time_s)
-	_sync_bubble_vfx(vis["bubble_vfx"] as Dictionary, kart, time_s)
-	_sync_confetti_slow_vfx(vis["confetti_vfx"] as Dictionary, kart, time_s)
-	_sync_magnet_vfx(vis["magnet_vfx"] as Dictionary, kart, world, time_s)
+	_sync_bubble_vfx(vis["bubble_vfx"] as Dictionary, kart, time_s, is_fpv)
+	_sync_confetti_slow_vfx(vis["confetti_vfx"] as Dictionary, kart, time_s, is_fpv)
+	_sync_magnet_vfx(vis["magnet_vfx"] as Dictionary, kart, world, time_s, is_fpv)
 
 
 # ==============================================================================
@@ -666,7 +959,7 @@ func _build_bubble_vfx(root: Node3D) -> Dictionary:
 	return {"bubble": bubble, "shader_mat": smat}
 
 
-func _sync_bubble_vfx(vfx: Dictionary, kart: KartPhysics.KartState, time_s: float) -> void:
+func _sync_bubble_vfx(vfx: Dictionary, kart: KartPhysics.KartState, time_s: float, is_fpv: bool = false) -> void:
 	var bubble: MeshInstance3D = vfx["bubble"] as MeshInstance3D
 	var active: bool = kart.bubble_timer > 0.0
 	bubble.visible = active
@@ -680,6 +973,10 @@ func _sync_bubble_vfx(vfx: Dictionary, kart: KartPhysics.KartState, time_s: floa
 	var alpha_sc: float = 1.0
 	if kart.bubble_timer < 1.2:
 		alpha_sc = 0.55 + 0.45 * sin(time_s * 18.0)
+	if is_fpv:
+		# Bubble shader uses cull_back so the inner face never blinds the FPV camera;
+		# softening alpha_scale further guarantees unobstructed road visibility from inside.
+		alpha_sc *= 0.25
 	var smat: ShaderMaterial = vfx["shader_mat"] as ShaderMaterial
 	smat.set_shader_parameter("pulse_time", time_s)
 	smat.set_shader_parameter("alpha_scale", alpha_sc)
@@ -722,7 +1019,7 @@ func _build_confetti_slow_vfx(root: Node3D) -> Dictionary:
 	return {"root": vfx_root, "flakes": flakes}
 
 
-func _sync_confetti_slow_vfx(vfx: Dictionary, kart: KartPhysics.KartState, time_s: float) -> void:
+func _sync_confetti_slow_vfx(vfx: Dictionary, kart: KartPhysics.KartState, time_s: float, is_fpv: bool = false) -> void:
 	var vfx_root: Node3D = vfx["root"] as Node3D
 	var active: bool = kart.confetti_slow_timer > 0.0
 	vfx_root.visible = active
@@ -734,12 +1031,16 @@ func _sync_confetti_slow_vfx(vfx: Dictionary, kart: KartPhysics.KartState, time_
 	for i: int in range(flakes.size()):
 		var fmi: MeshInstance3D = flakes[i] as MeshInstance3D
 		var ang: float = time_s * 3.8 + float(i) * 0.785
-		var r: float = 0.48 + 0.36 * sin(time_s * 2.5 + float(i) * 1.1)
+		var r: float = (
+			0.92 + 0.28 * sin(time_s * 2.5 + float(i) * 1.1)
+			if is_fpv
+			else 0.48 + 0.36 * sin(time_s * 2.5 + float(i) * 1.1)
+		)
 		var fall_cycle: float = fposmod(time_s * 1.3 + float(i) * 0.19, 1.0)
 		var y_pos: float = lerpf(2.15, 0.65, fall_cycle)
 		fmi.position = Vector3(cos(ang) * r, y_pos, sin(ang) * r)
 		fmi.rotation = Vector3(time_s * 5.0 + float(i), time_s * 3.5 + float(i) * 0.7, time_s * 4.2)
-		fmi.scale = Vector3.ONE * fade
+		fmi.scale = Vector3.ONE * fade * (0.65 if is_fpv else 1.0)
 
 
 func _build_magnet_vfx(root: Node3D) -> Dictionary:
@@ -804,7 +1105,7 @@ func _build_magnet_vfx(root: Node3D) -> Dictionary:
 	}
 
 
-func _sync_magnet_vfx(vfx: Dictionary, kart: KartPhysics.KartState, world: RaceWorld, time_s: float) -> void:
+func _sync_magnet_vfx(vfx: Dictionary, kart: KartPhysics.KartState, world: RaceWorld, time_s: float, is_fpv: bool = false) -> void:
 	var rings_root: Node3D = vfx["rings_root"] as Node3D
 	var arc_root: Node3D = vfx["arc_root"] as Node3D
 	var active: bool = kart.magnet_timer > 0.0
@@ -829,7 +1130,9 @@ func _sync_magnet_vfx(vfx: Dictionary, kart: KartPhysics.KartState, world: RaceW
 		return
 
 	arc_root.visible = true
-	var p_start: Vector3 = SimConstants.sim_to_world(kart.pos, 0.65)
+	var start_sim: Vector2 = (kart.pos + kart.forward_2d() * 1.15) if is_fpv else kart.pos
+	var start_elev: float = 0.48 if is_fpv else 0.65
+	var p_start: Vector3 = SimConstants.sim_to_world(start_sim, start_elev)
 	var p_end: Vector3 = SimConstants.sim_to_world(target.pos, 0.65)
 	var dist: float = p_start.distance_to(p_end)
 	var arch_h: float = clampf(dist * 0.16, 0.55, 2.2)
@@ -1051,17 +1354,17 @@ static func _build_small_star_mesh(outer_r: float, inner_r: float, thickness: fl
 	return st.commit()
 
 
-## Procedural razor-sharp 128x128 ImageTexture roof number badge ("1"-"4") readable from overhead.
-static func _make_kart_number_texture(digit: String, bg_col: Color) -> ImageTexture:
+## Procedural razor-sharp 128x128 ImageTexture circular number roundel ("1"-"4") readable from overhead and FPV.
+static func _make_kart_number_texture(digit: String, _bg_col: Color) -> ImageTexture:
 	var sz: int = 128
-	var img: Image = Image.create(sz, sz, false, Image.FORMAT_RGB8)
-	img.fill(bg_col)
+	var img: Image = Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
 
-	var white := Color(0.98, 0.99, 1.0)
-	var ink := Color(0.08, 0.10, 0.14)
+	var white := Color(0.98, 0.99, 1.0, 1.0)
+	var ink := Color(0.08, 0.10, 0.14, 1.0)
 	var c := Vector2(64.0, 64.0)
 
-	# Crisp circular racing roundel with dark outline
+	# Crisp circular racing roundel with dark outline and transparent exterior
 	for py: int in range(sz):
 		for px: int in range(sz):
 			var d: float = Vector2(float(px) + 0.5, float(py) + 0.5).distance_to(c)
@@ -1069,6 +1372,9 @@ static func _make_kart_number_texture(digit: String, bg_col: Color) -> ImageText
 				img.set_pixel(px, py, white)
 			elif d <= 55.5:
 				img.set_pixel(px, py, ink)
+			elif d < 57.0:
+				var edge_a: float = clampf(1.0 - (d - 55.5) / 1.5, 0.0, 1.0)
+				img.set_pixel(px, py, Color(ink.r, ink.g, ink.b, edge_a))
 
 	# Crisp anti-aliased bold stroke digits (1-4)
 	var segs: Array[Array] = []

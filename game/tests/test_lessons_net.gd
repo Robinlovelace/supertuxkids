@@ -18,7 +18,7 @@ var failed: int = 0
 
 func _init() -> void:
 	var start_usec: int = Time.get_ticks_usec()
-	print("=== SuperKidsKarts Lessons & LAN Multiplayer Headless Test Suite ===")
+	print("=== Super Tux Kids (STK) Lessons & LAN Multiplayer Headless Test Suite ===")
 
 	_test_lesson_1_straight_and_stop()
 	_test_lesson_2_gentle_corners()
@@ -543,19 +543,20 @@ func _test_lesson_5_cone_slalom_and_garage() -> void:
 
 
 # ==============================================================================
-# [6] Lesson 6: Backyard Fun Race (vs Pip & Bumble + Junior RC Driver badge)
+# [6] Lesson 6: Backyard Fun Race (vs Penny & Wilber + Junior Tux Driver badge)
 # ==============================================================================
 
 func _test_lesson_6_backyard_fun_race_and_badge() -> void:
-	print("\n[6] Lesson 6: Backyard Fun Race (3 laps vs Pip & Bumble, Turbo/Bubble, Badge)")
+	print("\n[6] Lesson 6: Backyard Fun Race (3 laps vs Penny & Wilber, Turbo/Bubble, Badge)")
 	var world := RaceWorld.new()
 	var mgr := LessonManager.new(TEST_PROGRESS_PATH)
 	var hud: LessonManager.LessonHudState = mgr.start_lesson(6, world)
 
 	var names_ok: bool = (
 		world.karts.size() == 3
-		and world.karts[1].display_name == "Pip"
-		and world.karts[2].display_name == "Bumble"
+		and world.karts[0].display_name == "Tux"
+		and world.karts[1].display_name == "Penny"
+		and world.karts[2].display_name == "Wilber"
 	)
 	var allowed_ok: bool = (
 		world.powerups.enabled
@@ -568,7 +569,7 @@ func _test_lesson_6_backyard_fun_race_and_badge() -> void:
 		and world.governor_index == SimConstants.GovernorLevel.CRUISER
 		and world.race_state == SimConstants.RaceState.COUNTDOWN
 		and names_ok and allowed_ok,
-		"Lesson 6 sets up 3-lap Backyard Cruiser race vs Pip & Bumble with Turbo Star + Bubble Shield"
+		"Lesson 6 sets up 3-lap Backyard Cruiser race (Tux vs Penny & Wilber) with Turbo Star + Bubble Shield"
 	)
 
 	var pk: KartPhysics.KartState = world.get_kart(0)
@@ -593,7 +594,7 @@ func _test_lesson_6_backyard_fun_race_and_badge() -> void:
 		and mgr.has_junior_driver_badge()
 		and hud.badge_just_awarded
 		and _has_event(all_events, "lesson_complete"),
-		"Lesson 6 finishes 3 laps vs Pip & Bumble and unlocks Junior RC Driver badge",
+		"Lesson 6 finishes 3 laps vs Penny & Wilber and unlocks Junior Tux Driver badge",
 		"done=%s rank=%d stars=%d badge=%s" % [str(hud.completed), pk.rank, hud.stars_earned, str(mgr.has_junior_driver_badge())]
 	)
 

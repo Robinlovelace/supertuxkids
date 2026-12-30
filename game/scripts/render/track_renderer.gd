@@ -1,7 +1,7 @@
 class_name TrackRenderer
 extends Node3D
 
-## Procedural 3D world and dynamic track renderer for SuperKidsKarts.
+## Procedural 3D world and dynamic track renderer for Super Tux Kids (STK).
 ## Supports all 4 layouts across all 3 cheerful toy-box daylight themes:
 ##   - backyard (backyard_oval, backyard_figure8)
 ##   - sunny_park (sunny_park)
@@ -9,9 +9,11 @@ extends Node3D
 ##
 ## Features zero overlapping 3D checkpoint text labels (clean ground strips +
 ## glowing light beacons), warm natural lighting with clean --ci-fast shadow
-## toggle, and per-frame dynamic syncing for checkpoints, spinning gift stars,
-## animated boost chevron pads, knockable cones, party confetti patches, and
-## RC Driving School lesson markers.
+## toggle, STK / Tux penguin theme landmarks (infield Tux crest mat, animated
+## 3D Tux penguins on the RC Driver's Stand, Start/Finish STK gantry banner),
+## and per-frame dynamic syncing for checkpoints, spinning gift stars, animated
+## boost chevron pads, knockable cones, party confetti patches, and RC Driving
+## School lesson markers.
 
 var current_track: TrackData = null
 var fast_mode: bool = false
@@ -48,9 +50,13 @@ var _confetti_nodes: Array[Dictionary] = []
 var _markers_root: Node3D = null
 var _marker_pool: Dictionary = {}  # type_str -> Array[Dictionary]
 
-# Cached procedural meshes shared across dynamic pools
+# Cached procedural meshes and textures shared across dynamic pools / tracks
+const _DRIVER_TORSO_BASE_Y: float = 0.44
 var _star_mesh: ArrayMesh = null
 var _confetti_cluster_mesh: ArrayMesh = null
+var _penguin_beak_mesh: ArrayMesh = null
+var _pennant_flag_mesh: ArrayMesh = null
+var _stk_gantry_banner_tex: ImageTexture = null
 
 
 func _init() -> void:
@@ -1026,6 +1032,96 @@ func _build_start_gantry(
 	_add_box(gantry, Vector3(span_half * 2.0 + 0.4, 0.34, 0.18), Vector3(0.0, pillar_h - 0.12, 0.0), banner_mat, true)
 	_add_box(gantry, Vector3(span_half * 2.0 + 0.5, 0.08, 0.24), Vector3(0.0, pillar_h + 0.08, 0.0), red_mat, false)
 
+	# High, ultra-slim STK + Tux emblem crest sign centered above crossbar
+	# (Z depth = 0.10 < 0.24 cap width, so zero extra overhead track occlusion!)
+	var gold_trim_mat := StandardMaterial3D.new()
+	gold_trim_mat.albedo_color = Color.html("#facc15")
+	gold_trim_mat.roughness = 0.38
+
+	var stk_blue_mat := StandardMaterial3D.new()
+	stk_blue_mat.albedo_color = Color.html("#1d5bd6")
+	stk_blue_mat.roughness = 0.42
+
+	var sign_y: float = pillar_h + 0.50
+	for strut_x: float in [-0.76, 0.76]:
+		_add_box(gantry, Vector3(0.10, 0.16, 0.10), Vector3(strut_x, pillar_h + 0.14, 0.0), red_mat, false)
+
+	_add_box(gantry, Vector3(2.36, 0.74, 0.10), Vector3(0.0, sign_y, 0.0), gold_trim_mat, false)
+
+	if _stk_gantry_banner_tex != null:
+		var stk_face_mat := StandardMaterial3D.new()
+		stk_face_mat.albedo_texture = _stk_gantry_banner_tex
+		stk_face_mat.emission_enabled = true
+		stk_face_mat.emission_texture = _stk_gantry_banner_tex
+		stk_face_mat.emission_energy_multiplier = 0.16
+		stk_face_mat.roughness = 0.52
+		stk_face_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+
+		var banner_quad := QuadMesh.new()
+		banner_quad.size = Vector2(2.24, 0.66)
+
+		# Front face (+Z, facing approaching karts driving in local -Z)
+		var front_mi := MeshInstance3D.new()
+		front_mi.name = "StkGantryBannerFront"
+		front_mi.mesh = banner_quad
+		front_mi.material_override = stk_face_mat
+		front_mi.position = Vector3(0.0, sign_y, 0.056)
+		front_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gantry.add_child(front_mi)
+
+		# Back face (-Z, rotated PI so lettering reads cleanly left-to-right from behind too)
+		var back_mi := MeshInstance3D.new()
+		back_mi.name = "StkGantryBannerBack"
+		back_mi.mesh = banner_quad
+		back_mi.material_override = stk_face_mat
+		back_mi.position = Vector3(0.0, sign_y, -0.056)
+		back_mi.rotation.y = PI
+		back_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gantry.add_child(back_mi)
+
+	# Festive ultra-thin STK triangular pennants flanking the central crest board
+	var pole_m := CylinderMesh.new()
+	pole_m.top_radius = 0.022
+	pole_m.bottom_radius = 0.026
+	pole_m.height = 0.56
+	pole_m.radial_segments = 8
+
+	var finial_m := SphereMesh.new()
+	finial_m.radius = 0.044
+	finial_m.height = 0.088
+	finial_m.radial_segments = 8
+	finial_m.rings = 6
+
+	var inner_x: float = lerpf(1.36, span_half - 0.42, 0.25)
+	var outer_x: float = lerpf(1.36, span_half - 0.42, 0.72)
+	var pennant_xs: Array[float] = [inner_x, outer_x]
+
+	for side_s: float in [-1.0, 1.0]:
+		for p_idx: int in range(pennant_xs.size()):
+			var px: float = side_s * pennant_xs[p_idx]
+			var pole_mi := MeshInstance3D.new()
+			pole_mi.mesh = pole_m
+			pole_mi.material_override = white_mat
+			pole_mi.position = Vector3(px, pillar_h + 0.38, 0.0)
+			pole_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			gantry.add_child(pole_mi)
+
+			var finial_mi := MeshInstance3D.new()
+			finial_mi.mesh = finial_m
+			finial_mi.material_override = gold_trim_mat
+			finial_mi.position = Vector3(px, pillar_h + 0.67, 0.0)
+			finial_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			gantry.add_child(finial_mi)
+
+			if _pennant_flag_mesh != null:
+				var flag_mi := MeshInstance3D.new()
+				flag_mi.mesh = _pennant_flag_mesh
+				flag_mi.material_override = gold_trim_mat if (p_idx == 0) else stk_blue_mat
+				flag_mi.position = Vector3(px, pillar_h + 0.49, 0.0)
+				flag_mi.rotation.y = 0.0 if (side_s > 0.0) else PI
+				flag_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				gantry.add_child(flag_mi)
+
 
 # ==============================================================================
 # Animated Boost Chevron Pads
@@ -1084,7 +1180,7 @@ func _build_boost_pads(parent: Node3D, track: TrackData) -> void:
 
 
 # ==============================================================================
-# Timber RC Driver's Stand + Two Animated Driver Figures with RC Transmitters
+# Timber RC Driver's Stand + Two Animated 3D Tux Penguins with RC Transmitters
 # ==============================================================================
 
 func _build_drivers_stand(parent: Node3D, track: TrackData) -> void:
@@ -1143,103 +1239,348 @@ func _build_drivers_stand(parent: Node3D, track: TrackData) -> void:
 			true
 		)
 
-	# Two cheerful toy-box RC driver figures holding mini RC transmitters!
-	_build_driver_figure(stand, -1.65, deck_h + 0.09, Color.html("#2563eb"), Color.html("#facc15"), Color.html("#ffdfb8"))
-	_build_driver_figure(stand, 1.65, deck_h + 0.09, Color.html("#dc2626"), Color.html("#38bdf8"), Color.html("#f5c79b"))
+	# Two animated 3D Tux penguins standing at the rail holding mini RC transmitters!
+	_build_driver_figure(stand, -1.65, deck_h + 0.09, Color.html("#e4322e"), Color.html("#facc15"), Color.html("#ffffff"))
+	_build_driver_figure(stand, 1.65, deck_h + 0.09, Color.html("#0ea5e9"), Color.html("#e4322e"), Color.html("#facc15"))
 
 
 func _build_driver_figure(
 	stand: Node3D,
 	x_pos: float,
 	floor_y: float,
-	shirt_col: Color,
+	scarf_col: Color,
 	cap_col: Color,
-	skin_col: Color
+	trim_col: Color
 ) -> void:
 	var fig := Node3D.new()
+	fig.name = "TuxStandDriver_%s" % ("L" if x_pos < 0.0 else "R")
 	fig.position = Vector3(x_pos, floor_y, -0.44)
 	stand.add_child(fig)
 
-	var shirt_mat := StandardMaterial3D.new()
-	shirt_mat.albedo_color = shirt_col
-	shirt_mat.roughness = 0.55
+	var feather_mat := StandardMaterial3D.new()
+	feather_mat.albedo_color = Color(0.08, 0.10, 0.14)
+	feather_mat.roughness = 0.24
+	feather_mat.metallic = 0.08
 
-	var skin_mat := StandardMaterial3D.new()
-	skin_mat.albedo_color = skin_col
-	skin_mat.roughness = 0.62
+	var belly_mat := StandardMaterial3D.new()
+	belly_mat.albedo_color = Color(0.97, 0.98, 1.0)
+	belly_mat.roughness = 0.44
+
+	var orange_mat := StandardMaterial3D.new()
+	orange_mat.albedo_color = Color.html("#ff6d0a")
+	orange_mat.roughness = 0.36
+
+	var scarf_mat := StandardMaterial3D.new()
+	scarf_mat.albedo_color = scarf_col
+	scarf_mat.roughness = 0.56
 
 	var cap_mat := StandardMaterial3D.new()
 	cap_mat.albedo_color = cap_col
-	cap_mat.roughness = 0.42
+	cap_mat.roughness = 0.40
+
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = trim_col
+	trim_mat.roughness = 0.42
+
+	var pupil_mat := StandardMaterial3D.new()
+	pupil_mat.albedo_color = Color(0.05, 0.06, 0.09)
+	pupil_mat.roughness = 0.12
+
+	var glint_mat := StandardMaterial3D.new()
+	glint_mat.albedo_color = Color(1.0, 1.0, 1.0)
+	glint_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	var radio_mat := StandardMaterial3D.new()
 	radio_mat.albedo_color = Color(0.14, 0.17, 0.22)
 	radio_mat.roughness = 0.38
+
+	var screen_mat := StandardMaterial3D.new()
+	screen_mat.albedo_color = Color(0.22, 0.86, 0.96)
+	screen_mat.emission_enabled = true
+	screen_mat.emission = Color(0.18, 0.78, 0.92)
+	screen_mat.emission_energy_multiplier = 0.75
+	screen_mat.roughness = 0.25
+
+	var stick_left_mat := StandardMaterial3D.new()
+	stick_left_mat.albedo_color = SimConstants.ARC_LEFT_COLOR
+	stick_left_mat.roughness = 0.35
+
+	var stick_right_mat := StandardMaterial3D.new()
+	stick_right_mat.albedo_color = SimConstants.ARC_RIGHT_COLOR
+	stick_right_mat.roughness = 0.35
 
 	var metal_mat := StandardMaterial3D.new()
 	metal_mat.albedo_color = Color(0.84, 0.87, 0.92)
 	metal_mat.metallic = 0.6
 	metal_mat.roughness = 0.25
 
-	# Torso pivot (subtly bobs & tracks primary kart)
+	# Little orange webbed penguin feet planted squarely on the timber deck
+	for foot_side: float in [-1.0, 1.0]:
+		var foot := Node3D.new()
+		foot.position = Vector3(foot_side * 0.15, 0.0, -0.06)
+		foot.rotation.y = -foot_side * 0.24
+		fig.add_child(foot)
+
+		_add_box(foot, Vector3(0.13, 0.055, 0.15), Vector3(0.0, 0.028, 0.02), orange_mat, false)
+		_add_box(foot, Vector3(0.20, 0.028, 0.15), Vector3(0.0, 0.016, -0.09), orange_mat, false)
+		for toe_i: int in range(-1, 2):
+			var toe_mi: MeshInstance3D = _add_box(
+				foot,
+				Vector3(0.056, 0.044, 0.16),
+				Vector3(float(toe_i) * 0.062, 0.024, -0.10),
+				orange_mat,
+				false
+			)
+			toe_mi.rotation.y = -float(toe_i) * 0.26
+
+	# Plump penguin torso pivot (gently bobs and sways in _animate_stand_drivers)
 	var torso_pivot := Node3D.new()
-	torso_pivot.position = Vector3(0.0, 0.38, 0.0)
+	torso_pivot.position = Vector3(0.0, _DRIVER_TORSO_BASE_Y, 0.0)
 	fig.add_child(torso_pivot)
 	_driver_torsos.append(torso_pivot)
 
-	var body_cyl := CylinderMesh.new()
-	body_cyl.top_radius = 0.21
-	body_cyl.bottom_radius = 0.27
-	body_cyl.height = 0.74
-	body_cyl.radial_segments = 12
+	# Glossy black plump penguin body
+	var body_sphere := SphereMesh.new()
+	body_sphere.radius = 0.34
+	body_sphere.height = 0.84
+	body_sphere.radial_segments = 16
+	body_sphere.rings = 12
 	var body_mi := MeshInstance3D.new()
-	body_mi.mesh = body_cyl
-	body_mi.material_override = shirt_mat
+	body_mi.mesh = body_sphere
+	body_mi.material_override = feather_mat
+	body_mi.position = Vector3(0.0, 0.04, 0.0)
+	body_mi.scale = Vector3(1.06, 1.0, 0.96)
 	torso_pivot.add_child(body_mi)
 
-	# Arms reaching forward toward the mini RC transmitter
-	_add_box(torso_pivot, Vector3(0.12, 0.12, 0.38), Vector3(-0.22, 0.10, -0.22), shirt_mat, false)
-	_add_box(torso_pivot, Vector3(0.12, 0.12, 0.38), Vector3(0.22, 0.10, -0.22), shirt_mat, false)
+	# Cute little black penguin tail feather nub at back (+Z)
+	var tail_mi: MeshInstance3D = _add_box(
+		torso_pivot,
+		Vector3(0.15, 0.075, 0.17),
+		Vector3(0.0, -0.21, 0.29),
+		feather_mat,
+		false
+	)
+	tail_mi.rotation_degrees.x = 24.0
 
-	# Mini T12 RC transmitter box with twin gimbal sticks and silver antenna!
-	_add_box(torso_pivot, Vector3(0.36, 0.18, 0.14), Vector3(0.0, 0.12, -0.42), radio_mat, false)
-	_add_box(torso_pivot, Vector3(0.05, 0.05, 0.06), Vector3(-0.09, 0.15, -0.49), metal_mat, false)
-	_add_box(torso_pivot, Vector3(0.05, 0.05, 0.06), Vector3(0.09, 0.15, -0.49), metal_mat, false)
+	# Snowy white penguin belly oval hugging the front (-Z)
+	var belly_sphere := SphereMesh.new()
+	belly_sphere.radius = 0.28
+	belly_sphere.height = 0.66
+	belly_sphere.radial_segments = 14
+	belly_sphere.rings = 10
+	var belly_mi := MeshInstance3D.new()
+	belly_mi.mesh = belly_sphere
+	belly_mi.material_override = belly_mat
+	belly_mi.position = Vector3(0.0, 0.02, -0.175)
+	belly_mi.scale = Vector3(1.02, 0.98, 0.65)
+	torso_pivot.add_child(belly_mi)
+
+	# Coloured racing scarf around neck with crisp racing stripe + fluttering tails
+	var scarf_cyl := CylinderMesh.new()
+	scarf_cyl.top_radius = 0.235
+	scarf_cyl.bottom_radius = 0.275
+	scarf_cyl.height = 0.125
+	scarf_cyl.radial_segments = 16
+	var scarf_mi := MeshInstance3D.new()
+	scarf_mi.mesh = scarf_cyl
+	scarf_mi.material_override = scarf_mat
+	scarf_mi.position = Vector3(0.0, 0.39, 0.0)
+	torso_pivot.add_child(scarf_mi)
+
+	var stripe_cyl := CylinderMesh.new()
+	stripe_cyl.top_radius = 0.262
+	stripe_cyl.bottom_radius = 0.270
+	stripe_cyl.height = 0.032
+	stripe_cyl.radial_segments = 16
+	var stripe_mi := MeshInstance3D.new()
+	stripe_mi.mesh = stripe_cyl
+	stripe_mi.material_override = trim_mat
+	stripe_mi.position = Vector3(0.0, 0.39, 0.0)
+	torso_pivot.add_child(stripe_mi)
+
+	var knot_m := SphereMesh.new()
+	knot_m.radius = 0.062
+	knot_m.height = 0.12
+	knot_m.radial_segments = 10
+	knot_m.rings = 6
+	var knot_mi := MeshInstance3D.new()
+	knot_mi.mesh = knot_m
+	knot_mi.material_override = scarf_mat
+	knot_mi.position = Vector3(-0.17, 0.38, -0.17)
+	torso_pivot.add_child(knot_mi)
+
+	var tail_scarf_a: MeshInstance3D = _add_box(
+		torso_pivot,
+		Vector3(0.10, 0.038, 0.30),
+		Vector3(-0.21, 0.32, 0.15),
+		scarf_mat,
+		false
+	)
+	tail_scarf_a.rotation_degrees = Vector3(-24.0, -18.0, 8.0)
+	var tail_scarf_b: MeshInstance3D = _add_box(
+		torso_pivot,
+		Vector3(0.085, 0.034, 0.22),
+		Vector3(-0.13, 0.26, 0.21),
+		trim_mat,
+		false
+	)
+	tail_scarf_b.rotation_degrees = Vector3(-30.0, -8.0, 4.0)
+
+	# Little glossy black penguin flippers reaching forward and inward to hold the mini RC transmitter
+	var flipper_m := SphereMesh.new()
+	flipper_m.radius = 0.5
+	flipper_m.height = 1.0
+	flipper_m.radial_segments = 12
+	flipper_m.rings = 8
+	for fl_side: float in [-1.0, 1.0]:
+		var fl_mi := MeshInstance3D.new()
+		fl_mi.mesh = flipper_m
+		fl_mi.material_override = feather_mat
+		fl_mi.position = Vector3(fl_side * 0.27, 0.15, -0.24)
+		fl_mi.scale = Vector3(0.11, 0.16, 0.46)
+		fl_mi.rotation_degrees = Vector3(-10.0, fl_side * 18.0, -fl_side * 10.0)
+		torso_pivot.add_child(fl_mi)
+
+	# Mini T12 RC transmitter box with cyan screen, blue/orange gimbal sticks, and silver antenna
+	_add_box(torso_pivot, Vector3(0.38, 0.19, 0.14), Vector3(0.0, 0.14, -0.45), radio_mat, false)
+	_add_box(torso_pivot, Vector3(0.13, 0.065, 0.02), Vector3(0.0, 0.155, -0.52), screen_mat, false)
+	_add_box(torso_pivot, Vector3(0.055, 0.055, 0.065), Vector3(-0.105, 0.16, -0.52), stick_left_mat, false)
+	_add_box(torso_pivot, Vector3(0.055, 0.055, 0.065), Vector3(0.105, 0.16, -0.52), stick_right_mat, false)
 	var ant_m := CylinderMesh.new()
 	ant_m.top_radius = 0.012
 	ant_m.bottom_radius = 0.016
-	ant_m.height = 0.38
+	ant_m.height = 0.40
 	var ant := MeshInstance3D.new()
 	ant.mesh = ant_m
 	ant.material_override = metal_mat
-	ant.position = Vector3(0.0, 0.36, -0.42)
+	ant.position = Vector3(0.0, 0.39, -0.45)
 	ant.rotation_degrees.x = -22.0
 	torso_pivot.add_child(ant)
 
-	# Cheerful head + cap turning gently toward the racing karts
+	# Adorable 3D Tux head + orange wedge beak + sparkling eyes + coloured racing cap
 	var head_pivot := Node3D.new()
-	head_pivot.position = Vector3(0.0, 0.56, 0.0)
+	head_pivot.position = Vector3(0.0, 0.62, 0.0)
 	torso_pivot.add_child(head_pivot)
 	_driver_heads.append(head_pivot)
 
 	var head_m := SphereMesh.new()
-	head_m.radius = 0.22
-	head_m.height = 0.44
+	head_m.radius = 0.255
+	head_m.height = 0.49
+	head_m.radial_segments = 16
+	head_m.rings = 12
 	var head_mi := MeshInstance3D.new()
 	head_mi.mesh = head_m
-	head_mi.material_override = skin_mat
+	head_mi.material_override = feather_mat
 	head_pivot.add_child(head_mi)
 
-	# Cheerful cap + forward brim (-Z)
+	# Snowy white penguin cheek & chin ovals framing the orange beak
+	var cheek_m := SphereMesh.new()
+	cheek_m.radius = 0.135
+	cheek_m.height = 0.24
+	cheek_m.radial_segments = 12
+	cheek_m.rings = 8
+	for ch_side: float in [-1.0, 1.0]:
+		var cheek_mi := MeshInstance3D.new()
+		cheek_mi.mesh = cheek_m
+		cheek_mi.material_override = belly_mat
+		cheek_mi.position = Vector3(ch_side * 0.098, -0.048, -0.19)
+		cheek_mi.scale = Vector3(1.0, 0.88, 0.62)
+		head_pivot.add_child(cheek_mi)
+
+	var chin_m := SphereMesh.new()
+	chin_m.radius = 0.115
+	chin_m.height = 0.18
+	chin_m.radial_segments = 10
+	chin_m.rings = 6
+	var chin_mi := MeshInstance3D.new()
+	chin_mi.mesh = chin_m
+	chin_mi.material_override = belly_mat
+	chin_mi.position = Vector3(0.0, -0.098, -0.18)
+	chin_mi.scale = Vector3(1.15, 0.85, 0.64)
+	head_pivot.add_child(chin_mi)
+
+	# Bright friendly eyes with glossy pupils and white catchlight sparkles
+	var eye_m := SphereMesh.new()
+	eye_m.radius = 0.070
+	eye_m.height = 0.145
+	eye_m.radial_segments = 12
+	eye_m.rings = 8
+
+	var pupil_m := SphereMesh.new()
+	pupil_m.radius = 0.042
+	pupil_m.height = 0.088
+	pupil_m.radial_segments = 10
+	pupil_m.rings = 6
+
+	var glint_m := SphereMesh.new()
+	glint_m.radius = 0.017
+	glint_m.height = 0.034
+	glint_m.radial_segments = 8
+	glint_m.rings = 4
+
+	for e_side: float in [-1.0, 1.0]:
+		var eye_mi := MeshInstance3D.new()
+		eye_mi.mesh = eye_m
+		eye_mi.material_override = belly_mat
+		eye_mi.position = Vector3(e_side * 0.102, 0.052, -0.218)
+		eye_mi.scale = Vector3(0.86, 1.04, 0.54)
+		head_pivot.add_child(eye_mi)
+
+		var p_mi := MeshInstance3D.new()
+		p_mi.mesh = pupil_m
+		p_mi.material_override = pupil_mat
+		p_mi.position = Vector3(e_side * 0.098, 0.052, -0.248)
+		p_mi.scale = Vector3(0.88, 1.0, 0.56)
+		head_pivot.add_child(p_mi)
+
+		var g_mi := MeshInstance3D.new()
+		g_mi.mesh = glint_m
+		g_mi.material_override = glint_mat
+		g_mi.position = Vector3(e_side * 0.114, 0.074, -0.268)
+		g_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		head_pivot.add_child(g_mi)
+
+	# Bright orange 3D wedge beak poking cleanly forward (-Z)
+	if _penguin_beak_mesh != null:
+		var beak_mi := MeshInstance3D.new()
+		beak_mi.name = "PenguinBeak"
+		beak_mi.mesh = _penguin_beak_mesh
+		beak_mi.material_override = orange_mat
+		beak_mi.position = Vector3(0.0, -0.036, -0.225)
+		head_pivot.add_child(beak_mi)
+
+	# Cheerful coloured racing cap + forward visor brim + top button
 	var cap_m := SphereMesh.new()
-	cap_m.radius = 0.23
-	cap_m.height = 0.24
+	cap_m.radius = 0.252
+	cap_m.height = 0.21
+	cap_m.radial_segments = 14
+	cap_m.rings = 8
 	var cap_mi := MeshInstance3D.new()
 	cap_mi.mesh = cap_m
 	cap_mi.material_override = cap_mat
-	cap_mi.position = Vector3(0.0, 0.11, 0.0)
+	cap_mi.position = Vector3(0.0, 0.165, 0.01)
 	head_pivot.add_child(cap_mi)
-	_add_box(head_pivot, Vector3(0.28, 0.05, 0.18), Vector3(0.0, 0.10, -0.20), cap_mat, false)
+
+	_add_box(head_pivot, Vector3(0.11, 0.055, 0.04), Vector3(0.0, 0.185, -0.22), trim_mat, false)
+	var brim_mi: MeshInstance3D = _add_box(
+		head_pivot,
+		Vector3(0.29, 0.044, 0.18),
+		Vector3(0.0, 0.145, -0.225),
+		cap_mat,
+		false
+	)
+	brim_mi.rotation_degrees.x = 6.0
+
+	var btn_m := SphereMesh.new()
+	btn_m.radius = 0.038
+	btn_m.height = 0.055
+	btn_m.radial_segments = 8
+	btn_m.rings = 6
+	var btn_mi := MeshInstance3D.new()
+	btn_mi.mesh = btn_m
+	btn_mi.material_override = trim_mat
+	btn_mi.position = Vector3(0.0, 0.275, 0.01)
+	head_pivot.add_child(btn_mi)
 
 
 # ==============================================================================
@@ -1257,7 +1598,7 @@ func _build_theme_props(parent: Node3D, track: TrackData) -> void:
 
 
 func _build_backyard_props(parent: Node3D, track: TrackData) -> void:
-	# 1. Painted blue-and-white "RC SCHOOL" infield mat on Backyard Oval
+	# 1. Painted blue-and-white "STK * TUX SCHOOL" infield crest mat on Backyard Oval
 	var meta: Dictionary = track.get_theme_metadata()
 	if bool(meta.get("has_infield_mat", false)):
 		var mat_tex: ImageTexture = _make_rc_school_mat_texture()
@@ -2388,14 +2729,15 @@ func _update_garage_marker(
 func _animate_stand_drivers(lead_kart: KartPhysics.KartState, time_s: float) -> void:
 	for i: int in range(_driver_torsos.size()):
 		var torso: Node3D = _driver_torsos[i]
-		var bob: float = 0.025 * sin(time_s * 3.0 + float(i) * 1.4)
-		torso.position.y = 0.38 + bob
-		torso.rotation.z = 0.05 * sin(time_s * 2.1 + float(i) * 2.0)
+		var bob: float = 0.028 * sin(time_s * 3.4 + float(i) * 1.6)
+		torso.position.y = _DRIVER_TORSO_BASE_Y + bob
+		torso.rotation.z = 0.065 * sin(time_s * 2.2 + float(i) * 2.1)
 
-	if lead_kart != null:
-		var kart_world: Vector3 = SimConstants.sim_to_world(lead_kart.pos, 0.0)
-		for i: int in range(_driver_heads.size()):
-			var head: Node3D = _driver_heads[i]
+	for i: int in range(_driver_heads.size()):
+		var head: Node3D = _driver_heads[i]
+		head.rotation.x = 0.04 * sin(time_s * 3.4 + float(i) * 1.6)
+		if lead_kart != null:
+			var kart_world: Vector3 = SimConstants.sim_to_world(lead_kart.pos, 0.0)
 			var origin_pos: Vector3 = head.global_position if head.is_inside_tree() else _stand_world_pos
 			var to_kart: Vector3 = kart_world - origin_pos
 			var yaw_track: float = atan2(-to_kart.x, -to_kart.z)
@@ -2441,6 +2783,50 @@ func _ensure_shared_meshes() -> void:
 		_star_mesh = _make_3d_star_mesh(0.64, 0.30, 0.34)
 	if _confetti_cluster_mesh == null:
 		_confetti_cluster_mesh = _make_confetti_cluster_mesh()
+	if _penguin_beak_mesh == null:
+		_penguin_beak_mesh = _make_penguin_beak_mesh()
+	if _pennant_flag_mesh == null:
+		_pennant_flag_mesh = _make_pennant_flag_mesh(0.42, 0.26)
+	if _stk_gantry_banner_tex == null:
+		_stk_gantry_banner_tex = _make_stk_gantry_banner_texture()
+
+
+static func _make_penguin_beak_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# Plump friendly wedge beak pointing forward along -Z
+	var base_ring: Array[Vector3] = [
+		Vector3(0.0, 0.058, 0.02),
+		Vector3(0.105, 0.0, 0.02),
+		Vector3(0.0, -0.044, 0.02),
+		Vector3(-0.105, 0.0, 0.02),
+	]
+	var mid_ring: Array[Vector3] = [
+		Vector3(0.0, 0.032, -0.11),
+		Vector3(0.068, -0.005, -0.11),
+		Vector3(0.0, -0.032, -0.11),
+		Vector3(-0.068, -0.005, -0.11),
+	]
+	var tip := Vector3(0.0, -0.015, -0.22)
+
+	for i: int in range(4):
+		var j: int = (i + 1) % 4
+		_add_tri_flat_no_col(st, base_ring[i], mid_ring[i], mid_ring[j])
+		_add_tri_flat_no_col(st, base_ring[i], mid_ring[j], base_ring[j])
+		_add_tri_flat_no_col(st, mid_ring[i], tip, mid_ring[j])
+
+	return st.commit()
+
+
+static func _make_pennant_flag_mesh(length: float, height: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half_h: float = height * 0.5
+	# Double-sided thin triangular racing pennant pointing along +X
+	_add_tri_flat_no_col(st, Vector3(0.0, half_h, 0.006), Vector3(length, 0.0, 0.0), Vector3(0.0, -half_h, 0.006))
+	_add_tri_flat_no_col(st, Vector3(0.0, half_h, -0.006), Vector3(0.0, -half_h, -0.006), Vector3(length, 0.0, 0.0))
+	return st.commit()
 
 
 static func _make_3d_star_mesh(outer_r: float, inner_r: float, thickness: float) -> ArrayMesh:
@@ -2706,32 +3092,274 @@ static func _make_garage_bay_texture() -> ImageTexture:
 
 
 static func _make_rc_school_mat_texture() -> ImageTexture:
-	var w: int = 256
-	var h: int = 112
+	var w: int = 512
+	var h: int = 224
 	var img: Image = Image.create(w, h, false, Image.FORMAT_RGB8)
-	var blue := Color.html("#1d5bd6")
-	var border_w := Color(0.96, 0.97, 0.99)
-	img.fill(blue)
-	# Crisp double white frame
-	img.fill_rect(Rect2i(6, 6, w - 12, 5), border_w)
-	img.fill_rect(Rect2i(6, h - 11, w - 12, 5), border_w)
-	img.fill_rect(Rect2i(6, 6, 5, h - 12), border_w)
-	img.fill_rect(Rect2i(w - 11, 6, 5, h - 12), border_w)
-	# Crisp bold white "RC SCHOOL" text centred on mat
-	_draw_block_text(img, "RC SCHOOL", 22, 34, 4, border_w)
+	var blue_outer := Color.html("#174ec2")
+	var blue_inner := Color.html("#1f60e0")
+	var navy_shadow := Color.html("#0e327f")
+	var border_w := Color(0.97, 0.98, 1.0)
+	var gold := Color.html("#facc15")
+	var red_pill := Color.html("#e4322e")
+	var rule_sky := Color.html("#93c5fd")
+
+	img.fill(blue_outer)
+	img.fill_rect(Rect2i(18, 18, w - 36, h - 36), blue_inner)
+
+	# Crisp outer white border
+	img.fill_rect(Rect2i(10, 10, w - 20, 8), border_w)
+	img.fill_rect(Rect2i(10, h - 18, w - 20, 8), border_w)
+	img.fill_rect(Rect2i(10, 10, 8, h - 20), border_w)
+	img.fill_rect(Rect2i(w - 18, 10, 8, h - 20), border_w)
+
+	# Crisp golden inner motorsport pinstripe
+	img.fill_rect(Rect2i(22, 22, w - 44, 3), gold)
+	img.fill_rect(Rect2i(22, h - 25, w - 44, 3), gold)
+	img.fill_rect(Rect2i(22, 22, 3, h - 44), gold)
+	img.fill_rect(Rect2i(w - 25, 22, 3, h - 44), gold)
+
+	# Left circular Tux penguin crest medallion
+	var tux_cx: float = 106.0
+	var tux_cy: float = 112.0
+	_img_fill_ellipse(img, tux_cx, tux_cy, 74.0, 74.0, gold)
+	_img_fill_ellipse(img, tux_cx, tux_cy, 67.0, 67.0, border_w)
+	_img_fill_ellipse(img, tux_cx, tux_cy, 60.0, 60.0, Color.html("#dbeafe"))
+	_draw_tux_face_emblem(img, tux_cx, tux_cy - 2.0, 52.0, red_pill)
+
+	# Right lettering: "[STK] * TUX" over "SCHOOL" (bold & razor-sharp from overhead)
+	# Red rounded badge pill containing bold white "STK"
+	_img_fill_rounded_rect(img, 219, 49, 106, 50, 12, border_w)
+	_img_fill_rounded_rect(img, 222, 52, 100, 44, 10, red_pill)
+	_draw_block_text(img, "STK", 231, 59, 5, navy_shadow)
+	_draw_block_text(img, "STK", 229, 57, 5, border_w)
+
+	# Bright golden separator dot
+	_img_fill_ellipse(img, 347.0, 74.0, 7.5, 7.5, gold)
+
+	# Bold golden "TUX"
+	_draw_block_text(img, "TUX", 372, 60, 5, navy_shadow)
+	_draw_block_text(img, "TUX", 369, 57, 5, gold)
+
+	# Crisp divider rule with golden centre accent
+	img.fill_rect(Rect2i(212, 111, 250, 4), rule_sky)
+	img.fill_rect(Rect2i(310, 111, 54, 4), gold)
+
+	# Bold crisp white "SCHOOL"
+	_draw_block_text(img, "SCHOOL", 235, 131, 6, navy_shadow)
+	_draw_block_text(img, "SCHOOL", 232, 128, 6, border_w)
+
 	return ImageTexture.create_from_image(img)
+
+
+static func _make_stk_gantry_banner_texture() -> ImageTexture:
+	var w: int = 280
+	var h: int = 88
+	var img: Image = Image.create(w, h, false, Image.FORMAT_RGB8)
+	var blue := Color.html("#1a56cf")
+	var blue_hi := Color.html("#2264e3")
+	var navy_shadow := Color.html("#0d2c72")
+	var white := Color(0.97, 0.98, 1.0)
+	var gold := Color.html("#facc15")
+	var red := Color.html("#e4322e")
+
+	img.fill(gold)
+	img.fill_rect(Rect2i(4, 4, w - 8, h - 8), white)
+	img.fill_rect(Rect2i(7, 7, w - 14, h - 14), blue)
+	img.fill_rect(Rect2i(7, 7, w - 14, (h - 14) / 2), blue_hi)
+
+	# Tiny crisp red/white racing corner accents
+	img.fill_rect(Rect2i(7, 7, 14, 14), red)
+	img.fill_rect(Rect2i(w - 21, 7, 14, 14), red)
+	img.fill_rect(Rect2i(7, h - 21, 14, 14), red)
+	img.fill_rect(Rect2i(w - 21, h - 21, 14, 14), red)
+
+	# Cute Tux penguin crest medallion on the left
+	var tux_cx: float = 68.0
+	var tux_cy: float = 44.0
+	_img_fill_ellipse(img, tux_cx, tux_cy, 31.0, 31.0, gold)
+	_img_fill_ellipse(img, tux_cx, tux_cy, 27.5, 27.5, white)
+	_img_fill_ellipse(img, tux_cx, tux_cy, 24.5, 24.5, Color.html("#dbeafe"))
+	_draw_tux_face_emblem(img, tux_cx, tux_cy - 1.0, 21.5, red)
+
+	# Bold crisp "STK" lettering right beside Tux
+	_draw_block_text(img, "STK", 123, 23, 7, navy_shadow)
+	_draw_block_text(img, "STK", 120, 20, 7, white)
+
+	return ImageTexture.create_from_image(img)
+
+
+## Draw a crisp, high-contrast vector Tux the Penguin face into an Image.
+static func _draw_tux_face_emblem(
+	img: Image,
+	cx: float,
+	cy: float,
+	r: float,
+	scarf_col: Color
+) -> void:
+	var feather := Color(0.08, 0.11, 0.16)
+	var sheen := Color(0.16, 0.21, 0.30)
+	var white := Color(1.0, 1.0, 1.0)
+	var blush := Color.html("#fda4af")
+	var pupil := Color(0.05, 0.07, 0.11)
+	var beak_dark := Color.html("#d45804")
+	var beak_main := Color.html("#ff7e0e")
+	var beak_hi := Color.html("#ffbb33")
+	var gold := Color.html("#facc15")
+
+	# Racing scarf collar curve at bottom edge of neck
+	_img_fill_ellipse(img, cx, cy + r * 0.72, r * 0.56, r * 0.22, scarf_col)
+	_img_fill_ellipse(img, cx, cy + r * 0.72, r * 0.18, r * 0.14, gold)
+
+	# Plump glossy black penguin head
+	_img_fill_ellipse(img, cx, cy - r * 0.02, r * 0.90, r * 0.84, feather)
+	_img_fill_ellipse(img, cx - r * 0.28, cy - r * 0.46, r * 0.22, r * 0.09, sheen)
+
+	# Snowy white lower-face cheek mask
+	_img_fill_ellipse(img, cx - r * 0.28, cy + r * 0.20, r * 0.42, r * 0.36, white)
+	_img_fill_ellipse(img, cx + r * 0.28, cy + r * 0.20, r * 0.42, r * 0.36, white)
+	_img_fill_ellipse(img, cx, cy + r * 0.34, r * 0.56, r * 0.32, white)
+
+	# Iconic black penguin forehead V-dip between the eyes
+	_img_fill_triangle(
+		img,
+		Vector2(cx - r * 0.22, cy - r * 0.24),
+		Vector2(cx + r * 0.22, cy - r * 0.24),
+		Vector2(cx, cy + r * 0.02),
+		feather
+	)
+
+	# Subtle cheerful cheek blush dots
+	_img_fill_ellipse(img, cx - r * 0.44, cy + r * 0.28, r * 0.12, r * 0.08, blush)
+	_img_fill_ellipse(img, cx + r * 0.44, cy + r * 0.28, r * 0.12, r * 0.08, blush)
+
+	# Bright expressive eyes with glossy dark pupils and white sparkle catchlights
+	for side_s: float in [-1.0, 1.0]:
+		var ex: float = cx + side_s * r * 0.28
+		var ey: float = cy - r * 0.11
+		_img_fill_ellipse(img, ex, ey, r * 0.19, r * 0.23, white)
+		_img_fill_ellipse(img, cx + side_s * r * 0.24, ey + r * 0.02, r * 0.11, r * 0.14, pupil)
+		_img_fill_ellipse(img, cx + side_s * r * 0.20 - r * 0.02, ey - r * 0.05, r * 0.055, r * 0.055, white)
+
+	# Bright orange penguin diamond/wedge beak
+	_img_fill_triangle(
+		img,
+		Vector2(cx - r * 0.35, cy + r * 0.14),
+		Vector2(cx + r * 0.35, cy + r * 0.14),
+		Vector2(cx, cy + r * 0.47),
+		beak_dark
+	)
+	_img_fill_triangle(
+		img,
+		Vector2(cx - r * 0.34, cy + r * 0.14),
+		Vector2(cx + r * 0.34, cy + r * 0.14),
+		Vector2(cx, cy - r * 0.04),
+		beak_main
+	)
+	_img_fill_triangle(
+		img,
+		Vector2(cx - r * 0.30, cy + r * 0.14),
+		Vector2(cx + r * 0.30, cy + r * 0.14),
+		Vector2(cx, cy + r * 0.38),
+		beak_main
+	)
+	_img_fill_ellipse(img, cx, cy + r * 0.09, r * 0.16, r * 0.06, beak_hi)
+
+
+static func _img_fill_ellipse(
+	img: Image,
+	cx: float,
+	cy: float,
+	rx: float,
+	ry: float,
+	col: Color
+) -> void:
+	if rx <= 0.0 or ry <= 0.0:
+		return
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var y_min: int = maxi(0, int(floor(cy - ry)))
+	var y_max: int = mini(h - 1, int(ceil(cy + ry)))
+	for y: int in range(y_min, y_max + 1):
+		var dy: float = (float(y) + 0.5 - cy) / ry
+		var t: float = 1.0 - dy * dy
+		if t <= 0.0:
+			continue
+		var dx: float = rx * sqrt(t)
+		var x0: int = maxi(0, int(round(cx - dx)))
+		var x1: int = mini(w, int(round(cx + dx)))
+		if x1 > x0:
+			img.fill_rect(Rect2i(x0, y, x1 - x0, 1), col)
+
+
+static func _img_fill_triangle(
+	img: Image,
+	p0: Vector2,
+	p1: Vector2,
+	p2: Vector2,
+	col: Color
+) -> void:
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var y_min: int = maxi(0, int(floor(minf(p0.y, minf(p1.y, p2.y)))))
+	var y_max: int = mini(h - 1, int(ceil(maxf(p0.y, maxf(p1.y, p2.y)))))
+	var edges: Array[Array] = [[p0, p1], [p1, p2], [p2, p0]]
+	for y: int in range(y_min, y_max + 1):
+		var fy: float = float(y) + 0.5
+		var xs: Array[float] = []
+		for e: Array in edges:
+			var a: Vector2 = e[0] as Vector2
+			var b: Vector2 = e[1] as Vector2
+			if (a.y <= fy and b.y > fy) or (b.y <= fy and a.y > fy):
+				var frac: float = (fy - a.y) / (b.y - a.y)
+				xs.append(lerpf(a.x, b.x, frac))
+		if xs.size() >= 2:
+			xs.sort()
+			var x0: int = maxi(0, int(round(xs[0])))
+			var x1: int = mini(w, int(round(xs[xs.size() - 1])))
+			if x1 > x0:
+				img.fill_rect(Rect2i(x0, y, x1 - x0, 1), col)
+
+
+static func _img_fill_rounded_rect(
+	img: Image,
+	x: int,
+	y: int,
+	rw: int,
+	rh: int,
+	radius: int,
+	col: Color
+) -> void:
+	var r: int = clampi(radius, 0, mini(rw / 2, rh / 2))
+	if r <= 0:
+		img.fill_rect(Rect2i(x, y, rw, rh), col)
+		return
+	img.fill_rect(Rect2i(x + r, y, rw - 2 * r, rh), col)
+	img.fill_rect(Rect2i(x, y + r, rw, rh - 2 * r), col)
+	var fr: float = float(r)
+	_img_fill_ellipse(img, float(x + r), float(y + r), fr, fr, col)
+	_img_fill_ellipse(img, float(x + rw - r), float(y + r), fr, fr, col)
+	_img_fill_ellipse(img, float(x + r), float(y + rh - r), fr, fr, col)
+	_img_fill_ellipse(img, float(x + rw - r), float(y + rh - r), fr, fr, col)
 
 
 ## Crisp built-in 5x7 pixel-block uppercase font rasterizer for zero-dependency ImageTextures.
 static func _draw_block_text(img: Image, text: String, x0: int, y0: int, scale_px: int, col: Color) -> void:
 	const GLYPHS: Dictionary = {
-		"R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+		"A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
 		"C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-		"S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+		"D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+		"E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
 		"H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-		"O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+		"I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+		"K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
 		"L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+		"O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
 		"P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+		"R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+		"S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+		"T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+		"U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+		"X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
 		" ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
 	}
 	var cx: int = x0

@@ -1,11 +1,11 @@
 class_name SmokeVisualDriver
 extends Node
 
-## Scripted 8-scene visual showcase capture driver for SuperKidsKarts.
+## Scripted 9-scene visual showcase capture driver for SuperKidsKarts.
 ## Invoked automatically by AppMain when launched with:
 ##   --capture-dir=/abs/path/to/screenshots
 ##
-## Captures all 8 integrated showcase frames:
+## Captures all 9 integrated showcase frames:
 ##   1. 01_title.png             - Title Screen over live animated Backyard Oval (1280x720)
 ##   2. 02_lesson1_straight.png  - Lesson 1: Straight & Stop (stop pads, ghost ring, top banner)
 ##   3. 03_lesson3_flip.png      - Lesson 3: The Flip! (TOWARD - FLIP!, headlights, Blue/Orange arcs, gimbals)
@@ -14,6 +14,7 @@ extends Node
 ##   6. 06_race_4p_powerups.png  - 4P Shared-Screen Race (4 coloured numbered karts, all 4 power-up VFX, 4P HUD)
 ##   7. 07_lesson5_parking.png   - Lesson 5: Garage Bay & Driver's Stand 100% unobstructed (1280x720)
 ##   8. 08_android_touch_hud.png - Android 20:9 (1600x720) Multi-Touch Twin-Stick HUD & single Power-Up button
+##   9. 09_first_person.png      - First-Person (FPV) bonnet/cockpit camera on Sunny Park Courtyard (1280x720)
 
 var _app: AppMain = null
 var _out_dir: String = ""
@@ -56,6 +57,7 @@ func run_capture(app: AppMain, target_dir: String) -> void:
 		Callable(self, "_shot_06_race_4p_powerups"),
 		Callable(self, "_shot_07_lesson5_parking"),
 		Callable(self, "_shot_08_android_touch_hud"),
+		Callable(self, "_shot_09_first_person"),
 	]
 
 	for shot_fn: Callable in shots:
@@ -223,7 +225,7 @@ func _shot_06_race_4p_powerups() -> bool:
 	# Place all 4 numbered coloured karts in a vibrant mid-race pack with active power-up VFX!
 	var progs: Array[float] = [0.06, 0.14, 0.24, 0.86]
 	var lat_offs: Array[float] = [-1.0, 1.0, -0.7, 0.8]
-	var names: Array[String] = ["Mia", "Leo", "Sam", "Zoe"]
+	var names: Array[String] = ["Tux", "Penny", "Wilber", "Puffy"]
 	for i: int in range(mini(_app.world.karts.size(), 4)):
 		var k: KartPhysics.KartState = _app.world.karts[i]
 		k.display_name = names[i]
@@ -385,6 +387,66 @@ func _shot_08_android_touch_hud() -> bool:
 	return ok
 
 
+func _shot_09_first_person() -> bool:
+	var win: Window = get_window()
+	if win != null:
+		win.size = Vector2i(1280, 720)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	_app.apply_parent_settings({"touch_gimbals_mode": "off"}, false)
+	_app.start_race_session({
+		"track_id": "sunny_park",
+		"laps": 3,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 1,
+		"ai_count": 2,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+
+	# Position Player 1 (#1 Red) heading cleanly down the Sunny Park Courtyard south straight
+	# with Pip (#2 Blue) and Bumble (#3 Yellow) racing ahead through the start gantry & boost pad!
+	var fpv_progs: Array[float] = [0.955, 0.025, 0.075]
+	var fpv_lats: Array[float] = [-0.55, 0.72, -0.78]
+	for i: int in range(mini(_app.world.karts.size(), 3)):
+		var k: KartPhysics.KartState = _app.world.karts[i]
+		var samp: TrackData.SplineSample = _app.world.track.sample_at_progress(fpv_progs[i])
+		var pos: Vector2 = samp.pos + samp.normal_left * fpv_lats[i]
+		var yaw: float = atan2(samp.tangent.y, samp.tangent.x)
+		k.reset_at(pos, yaw, samp.s)
+		k.lap = 1
+		k.checkpoints_cleared = 0
+		k.lap_timer = 11.4
+		k.speed = 7.2 if i == 0 else (6.9 if i == 1 else 6.6)
+		k.steer_angle = 0.24 if i == 0 else (-0.10 if i == 1 else 0.14)
+		k.last_steer_input = 0.36 if i == 0 else 0.0
+		k.roll_rad = 0.045 if i == 0 else 0.0
+		k.pitch_rad = 0.015 if i == 0 else 0.0
+		k.track_progress = samp.progress
+		k.total_race_progress = samp.progress
+		k.rank = 3 - i
+
+	var pk: KartPhysics.KartState = _app.world.get_kart(0)
+	if pk != null:
+		pk.held_powerup = SimConstants.PowerupType.TURBO_STAR
+
+	_app.set_camera_mode(CameraRig.MODE_FIRST_PERSON, true)
+	var cam_fwd: Vector2 = _app.camera_rig.get_camera_forward_2d()
+	_app.world.set_camera_forward_2d(cam_fwd)
+	for k: KartPhysics.KartState in _app.world.karts:
+		k.orientation = KartPhysics.classify_orientation(k.forward_2d(), cam_fwd)
+
+	var fpv_frame := _make_frame(0.76, 0.36, 0.82, 0.44, "T12 HID")
+	_app.last_frames = [fpv_frame]
+	_sync_showcase_frame(0, null, 0.35, false)
+	var ok: bool = await _capture_png("09_first_person.png", 0.35, false)
+
+	# Restore stationary overhead mode & kart meshes cleanly after FPV capture
+	_app.set_camera_mode(CameraRig.MODE_FIXED_OVERHEAD, true)
+	return ok
+
+
 # ==============================================================================
 # HELPERS
 # ==============================================================================
@@ -414,6 +476,7 @@ func _sync_showcase_frame(
 ) -> void:
 	_app.camera_rig.update_camera(0.0, _app.world.karts, primary_idx)
 	_app.world.set_camera_forward_2d(_app.camera_rig.get_camera_forward_2d())
+	_app._sync_fpv_kart_visibility(primary_idx)
 	var markers: Array = lesson_hud.world_markers if lesson_hud != null else []
 	_app.track_renderer.sync_world(_app.world, markers, _sim_time_s)
 	_app.kart_renderer.sync_karts(_app.world, arc_opacity, _sim_time_s)

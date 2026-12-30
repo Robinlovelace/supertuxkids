@@ -2,7 +2,7 @@ class_name SimConstants
 extends RefCounted
 
 ## Authoritative pure-simulation constants, enums, palettes, and coordinate helpers
-## for SuperKidsKarts. Zero SceneTree or Node dependencies.
+## for Super Tux Kids (STK). Zero SceneTree or Node dependencies.
 ##
 ## Coordinate convention:
 ##   sim_x = +East  (screen right from stationary south camera)
@@ -105,12 +105,14 @@ enum CameraMode {
 	FIXED_OVERHEAD = 0,
 	DRIVERS_STAND = 1,
 	CHASE_CAM = 2,
+	FIRST_PERSON = 3,
 }
 
 const CAMERA_MODE_NAMES: Array[String] = [
 	"Fixed Overhead",
 	"Elevated Driver's Stand",
 	"Chase Cam",
+	"First Person",
 ]
 
 # Kid-friendly power-ups
@@ -159,7 +161,7 @@ const FAMILY_CATCHUP_MULT: float = 1.08
 const FAMILY_CATCHUP_MIN_GAP_M: float = 2.0
 
 # AI buddy names and STK-inspired gentle rubber-banding
-const AI_BUDDY_NAMES: Array[String] = ["Pip", "Bumble", "Ziggy", "Sunny"]
+const AI_BUDDY_NAMES: Array[String] = ["Penny", "Wilber", "Puffy", "Konqi"]
 const AI_RUBBERBAND_MIN: float = 0.80
 const AI_RUBBERBAND_MAX: float = 1.05
 const AI_RUBBERBAND_DIST: float = 15.0

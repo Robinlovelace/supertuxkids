@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Super Tux Kids
+GenericName=RC Controller Trainer & Kart Racer
+Comment=Super Tux Kids (STK) - Kid-friendly RC controller trainer and party kart racer for RadioMaster/Jumper T12 transmitters and gamepads
+Exec=supertuxkids
+Icon=supertuxkids
+Terminal=false
+Categories=Game;ArcadeGame;KidsGame;Simulation;
+Keywords=STK;Tux;SuperTuxKart;RC;kart;racing;RadioMaster;Jumper;T12;EdgeTX;OpenTX;kids;trainer;
+StartupNotify=true
+StartupWMClass=Super Tux Kids

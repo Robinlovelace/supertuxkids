@@ -18,7 +18,7 @@ func _initialize() -> void:
 
 func _run_all_async() -> void:
 	var start_usec: int = Time.get_ticks_usec()
-	print("=== SuperKidsKarts Full AppMain Integration Test Suite ===")
+	print("=== Super Tux Kids (STK) Full AppMain Integration Test Suite ===")
 
 	_cleanup_temp_files()
 	await process_frame
@@ -42,9 +42,10 @@ func _run_all_async() -> void:
 	await _test_fast_mode_and_touch_piping(app)
 	await _test_r1_render_ui_hud_app_regressions(app)
 	await _test_r2_app_render_regressions(app)
+	await _test_first_person_camera_mode(app)
 
 	# Tear down AppMain completely and verify zero leaked/orphaned nodes
-	print("\n[10] Teardown & Zero Leaked / Orphaned Nodes Check")
+	print("\n[11] Teardown & Zero Leaked / Orphaned Nodes Check")
 	app.enter_title()
 	root.remove_child(app)
 	app.queue_free()
@@ -1084,6 +1085,302 @@ func _test_r2_app_render_regressions(app: AppMain) -> void:
 		"done_gates=%d" % done_gates
 	)
 
+	app.enter_title()
+
+
+# ==============================================================================
+# [10] First-Person (FPV) Camera Mode, Mesh Hiding, Lesson 3 Lock & LAN Focus
+# ==============================================================================
+
+func _test_first_person_camera_mode(app: AppMain) -> void:
+	print("\n[10] First-Person (FPV) Camera Mode, Mesh Hiding, HUD, Lesson 3 Lock & LAN Focus")
+	app.apply_parent_settings({
+		"speed_cap_ceiling": SimConstants.GovernorLevel.TURBO,
+		"touch_gimbals_mode": "off",
+	}, false)
+
+	app.start_race_session({
+		"track_id": "sunny_park",
+		"laps": 3,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 1,
+		"ai_count": 2,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	app.sync_visuals_and_audio(0.0)
+
+	# 10a. Full 4-mode cycle: Fixed Overhead -> Elevated Driver's Stand -> Chase Cam -> First Person -> Fixed Overhead
+	var modes: Array[int] = [app.camera_rig.get_mode()]
+	var names: Array[String] = [app.camera_rig.get_mode_name()]
+	for _i: int in range(4):
+		modes.append(app.cycle_camera())
+		names.append(app.camera_rig.get_mode_name())
+
+	_expect(
+		modes == [
+			CameraRig.MODE_FIXED_OVERHEAD,
+			CameraRig.MODE_DRIVER_STAND,
+			CameraRig.MODE_CHASE_CAM,
+			CameraRig.MODE_FIRST_PERSON,
+			CameraRig.MODE_FIXED_OVERHEAD,
+		]
+		and names == [
+			"Fixed Overhead",
+			"Elevated Driver's Stand",
+			"Chase Cam",
+			"First Person",
+			"Fixed Overhead",
+		],
+		"FPV camera cycle order is Fixed Overhead -> Elevated Driver's Stand -> Chase Cam -> First Person -> Fixed Overhead",
+		"modes=%s names=%s" % [str(modes), str(names)]
+	)
+
+	# 10b. Verify FPV camera pose, near=0.12, FOV ~70, and orientation == AWAY even when heading South
+	var pk: KartPhysics.KartState = app.world.get_kart(0)
+	pk.reset_at(Vector2(-19.5, 0.0), -PI * 0.5, 0.0)  # Driving straight South (would be TOWARD in overhead!)
+	pk.speed = 6.5
+	pk.roll_rad = 0.06
+	pk.pitch_rad = 0.03
+	app.set_camera_mode(CameraRig.MODE_FIRST_PERSON, true)
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+	app.world.step({}, SimConstants.FIXED_DT)
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+
+	var cam: Camera3D = app.camera_rig.get_camera()
+	var fpv_fwd_2d: Vector2 = app.camera_rig.get_camera_forward_2d()
+	var dot_align: float = fpv_fwd_2d.dot(pk.forward_2d())
+	var kart_world: Vector3 = SimConstants.sim_to_world(pk.pos, 0.0)
+	var cam_rel_y: float = cam.global_position.y - kart_world.y
+	var cam_horiz_dist: float = Vector2(cam.global_position.x - kart_world.x, cam.global_position.z - kart_world.z).length()
+
+	_expect(
+		absf(cam.near - CameraRig.FPV_NEAR) < 0.001
+		and cam.fov >= 68.0 and cam.fov <= 72.0
+		and cam_rel_y >= 0.90 and cam_rel_y <= 1.20
+		and cam_horiz_dist <= 0.65
+		and dot_align > 0.99
+		and pk.orientation == SimConstants.OrientationState.AWAY,
+		"FPV camera uses near=0.12, FOV 68-72, cockpit height, and aligns get_camera_forward_2d() with kart forward (no false TOWARD - FLIP!)",
+		"near=%.3f fov=%.1f y=%.2f d=%.2f dot=%.3f orient=%d" % [
+			cam.near, cam.fov, cam_rel_y, cam_horiz_dist, dot_align, int(pk.orientation)
+		]
+	)
+
+	# 10c. HUD camera badge in desktop & touch modes + Pause menu camera button label
+	var desktop_cam_label: String = app.hud_overlay._tr_cam_btn.text
+	app.apply_parent_settings({"touch_gimbals_mode": "on"}, false)
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+	var touch_cam_label: String = app.hud_overlay._tr_cam_btn.text
+	app.apply_parent_settings({"touch_gimbals_mode": "off"}, false)
+	app.pause_game()
+	var pause_cam_label: String = app.menu_ui._pause_cam_btn.text
+	app.resume_game()
+
+	_expect(
+		desktop_cam_label == "[C] First Person"
+		and touch_cam_label == "First Person"
+		and pause_cam_label == "Switch Camera (First Person)",
+		"HUD badge shows '[C] First Person' / 'First Person' (touch) and Pause button shows 'Switch Camera (First Person)'",
+		"desk='%s' touch='%s' pause='%s'" % [desktop_cam_label, touch_cam_label, pause_cam_label]
+	)
+
+	# 10d. FPV mesh hiding ONLY on primary kart (kart 0) including all 3D Tux Penguin driver parts,
+	#      and full restoration on mode switch & track reset
+	var k0_root: Node3D = app.kart_renderer.get_kart_node(0)
+	var k1_root: Node3D = app.kart_renderer.get_kart_node(1)
+	var hidden_names: Array[String] = [
+		"DriverSeat", "TuxDriver", "TuxBody", "TuxBelly", "TuxScarf", "TuxScarfTail", "TuxScarfTrim",
+		"TuxHead", "TuxCheekLeft", "TuxCheekRight", "TuxEyeWhiteLeft", "TuxEyeWhiteRight",
+		"TuxEyePupilLeft", "TuxEyePupilRight", "TuxBeak", "DriverHelmet", "DriverHelmetStripe",
+		"DriverVisor", "TuxGoggleLensLeft", "TuxGoggleLensRight",
+		"TuxFlipperLeft", "TuxFlipperRight", "TuxSteeringWheel",
+		"RollBarLeft", "RollBarRight", "RollBarTop",
+		"SpoilerStrutLeft", "SpoilerStrutRight", "SpoilerWing",
+		"SpoilerEndplateLeft", "SpoilerEndplateRight", "AntennaPivot",
+	]
+	var keep_visible_names: Array[String] = [
+		"NumberPlate", "FrontLeftPivot", "FrontRightPivot",
+		"HeadlightCones", "PlayerGroundRing",
+	]
+
+	var p0_hidden_ok: bool = (app.kart_renderer.get_first_person_kart() == 0)
+	var p1_intact_ok: bool = true
+	for n: String in hidden_names:
+		var c0: Node3D = k0_root.find_child(n, true, false) as Node3D
+		var c1: Node3D = k1_root.find_child(n, true, false) as Node3D
+		if c0 == null or c0.visible:
+			p0_hidden_ok = false
+		if c1 == null or not c1.visible:
+			p1_intact_ok = false
+	var p0_front_visible_ok: bool = true
+	for n: String in keep_visible_names:
+		var f0: Node3D = k0_root.find_child(n, true, false) as Node3D
+		if f0 == null or not f0.visible:
+			p0_front_visible_ok = false
+
+	# Verify Bubble Shield / Confetti / Magnet VFX sync cleanly in FPV without blinding or errors
+	pk.bubble_timer = 4.0
+	pk.confetti_slow_timer = 1.5
+	pk.magnet_timer = 2.0
+	pk.magnet_target_id = 1
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+	var bubble_mi: MeshInstance3D = k0_root.find_child("BubbleShieldVFX", true, false) as MeshInstance3D
+	var bubble_smat: ShaderMaterial = bubble_mi.material_override as ShaderMaterial if bubble_mi != null else null
+	var bubble_fpv_alpha: float = float(bubble_smat.get_shader_parameter("alpha_scale")) if bubble_smat != null else 1.0
+	var bubble_vfx_ok: bool = (bubble_mi != null and bubble_mi.visible and bubble_fpv_alpha <= 0.30)
+
+	# Switch back to Fixed Overhead and verify ALL hidden meshes restore immediately!
+	app.cycle_camera()
+	var restored_immediately_ok: bool = (
+		app.camera_rig.get_mode() == CameraRig.MODE_FIXED_OVERHEAD
+		and app.kart_renderer.get_first_person_kart() == -1
+		and absf(cam.near - CameraRig.DEFAULT_NEAR) < 0.001
+	)
+	for n: String in hidden_names:
+		var c0: Node3D = k0_root.find_child(n, true, false) as Node3D
+		if c0 == null or not c0.visible:
+			restored_immediately_ok = false
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+	var bubble_restored_alpha: float = float(bubble_smat.get_shader_parameter("alpha_scale")) if bubble_smat != null else 0.0
+
+	# Re-enter FPV, then restart race on a different track and verify all meshes are visible!
+	app.set_camera_mode(CameraRig.MODE_FIRST_PERSON, true)
+	app.start_race_session({
+		"track_id": "backyard_oval",
+		"laps": 2,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 1,
+		"ai_count": 1,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	var k0_after_reset: Node3D = app.kart_renderer.get_kart_node(0)
+	var restored_after_track_change: bool = (app.kart_renderer.get_first_person_kart() == -1)
+	for n: String in hidden_names:
+		var c0_new: Node3D = k0_after_reset.find_child(n, true, false) as Node3D
+		if c0_new == null or not c0_new.visible:
+			restored_after_track_change = false
+
+	_expect(
+		p0_hidden_ok
+		and p1_intact_ok
+		and p0_front_visible_ok
+		and bubble_vfx_ok
+		and restored_immediately_ok
+		and bubble_restored_alpha > 0.9
+		and restored_after_track_change,
+		"FPV hides cockpit/rear meshes ONLY on primary kart, softens Bubble Shield inside FPV, and restores 100% of meshes immediately on mode exit or track change",
+		"p0_hid=%s p1_intact=%s front=%s bub=%.2f->%.2f rest=%s reset=%s" % [
+			str(p0_hidden_ok), str(p1_intact_ok), str(p0_front_visible_ok),
+			bubble_fpv_alpha, bubble_restored_alpha, str(restored_immediately_ok), str(restored_after_track_change),
+		]
+	)
+
+	# 10e. Lesson 3 (chase_allowed=false) skips BOTH Chase Cam & First Person, and forcing FPV caps stars <= 2
+	app.start_lesson_session(3)
+	var saw_follow_cam: bool = false
+	for _c: int in range(6):
+		var cm: int = app.cycle_camera()
+		if cm == CameraRig.MODE_CHASE_CAM or cm == CameraRig.MODE_FIRST_PERSON:
+			saw_follow_cam = true
+	var l3_cycle_blocked: bool = not saw_follow_cam
+
+	# Forcing FPV during Lesson 3 records chase_cam_used = true and caps mastery <= 2 stars
+	app.set_camera_mode(CameraRig.MODE_FIRST_PERSON, true)
+	var l3_fpv_recorded: bool = app.lesson_manager.get_hud_state().chase_cam_used
+	var l3_pk: KartPhysics.KartState = app.world.get_kart(0)
+	l3_pk.wall_hits = 0
+	var l3_stars_if_forced: int = app.lesson_manager._calculate_stars(3, l3_pk)
+	_expect(
+		l3_cycle_blocked and l3_fpv_recorded and l3_stars_if_forced <= 2,
+		"Lesson 3 (chase_allowed=false) skips both Chase Cam and First Person, and forced FPV records follow-cam usage (stars <= 2)",
+		"cycle_blk=%s recorded=%s stars=%d" % [str(l3_cycle_blocked), str(l3_fpv_recorded), l3_stars_if_forced]
+	)
+
+	# 10f. LAN Client focusing local_kart_id == 1 in FPV hides meshes ONLY on kart 1 (not kart 0)
+	var host_lan := LanMultiplayer.new()
+	var host_world := RaceWorld.new()
+	host_lan.set_broadcast_target("127.0.0.1")
+	host_lan.start_host("HostFPV", "backyard_oval", SimConstants.GovernorLevel.CRUISER, 2, 45941, 45942)
+	app.open_lan_lobby()
+	app.lan_multiplayer.join_room("127.0.0.1", 45941, "ClientFPV")
+	for _i: int in range(12):
+		host_lan.poll(SimConstants.FIXED_DT)
+		app.lan_multiplayer.poll(SimConstants.FIXED_DT)
+		if app.lan_multiplayer.net_state == LanMultiplayer.NetState.LOBBY:
+			break
+	host_lan.host_start_match(host_world, false)
+	for _i: int in range(12):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		if app.state == AppMain.AppState.PLAYING_LAN:
+			app._step_playing_lan(SimConstants.FIXED_DT)
+		else:
+			app.lan_multiplayer.poll(SimConstants.FIXED_DT)
+
+	var lan_k0: KartPhysics.KartState = host_world.get_kart(0)
+	var lan_k1: KartPhysics.KartState = host_world.get_kart(1)
+	if lan_k0 != null:
+		lan_k0.reset_at(Vector2(8.0, -9.0), 0.0, 0.0)
+	if lan_k1 != null:
+		lan_k1.reset_at(Vector2(-8.0, 9.0), PI, 0.0)
+	for _i: int in range(10):
+		host_lan.poll(SimConstants.FIXED_DT)
+		host_lan.host_step_world(host_world, null, SimConstants.FIXED_DT)
+		app._step_playing_lan(SimConstants.FIXED_DT)
+
+	app.set_camera_mode(CameraRig.MODE_FIRST_PERSON, true)
+	app.sync_visuals_and_audio(SimConstants.FIXED_DT)
+	var lan_cam_pos: Vector3 = app.camera_rig.get_camera().global_position
+	var lan_k0_w: Vector3 = SimConstants.sim_to_world(app.world.get_kart(0).pos, 0.0)
+	var lan_k1_w: Vector3 = SimConstants.sim_to_world(app.world.get_kart(1).pos, 0.0)
+	var lan_k0_helmet: Node3D = app.kart_renderer.get_kart_node(0).find_child("DriverHelmet", true, false) as Node3D
+	var lan_k1_helmet: Node3D = app.kart_renderer.get_kart_node(1).find_child("DriverHelmet", true, false) as Node3D
+
+	_expect(
+		app.lan_multiplayer.local_kart_id == 1
+		and app.kart_renderer.get_first_person_kart() == 1
+		and lan_cam_pos.distance_to(lan_k1_w) < 2.0
+		and lan_cam_pos.distance_to(lan_k0_w) > 10.0
+		and lan_k0_helmet != null and lan_k0_helmet.visible
+		and lan_k1_helmet != null and not lan_k1_helmet.visible,
+		"LAN client in FPV mounts camera on local_kart_id=1 and hides cockpit meshes ONLY on kart 1",
+		"fpv_id=%d d1=%.2f d0=%.2f h0=%s h1=%s" % [
+			app.kart_renderer.get_first_person_kart(),
+			lan_cam_pos.distance_to(lan_k1_w),
+			lan_cam_pos.distance_to(lan_k0_w),
+			str(lan_k0_helmet.visible if lan_k0_helmet != null else false),
+			str(lan_k1_helmet.visible if lan_k1_helmet != null else true),
+		]
+	)
+
+	# 10g. Super Tux Kids (STK) default character names & TUX SCHOOL HUD header
+	app.start_race_session({
+		"track_id": "backyard_oval",
+		"laps": 2,
+		"governor_idx": SimConstants.GovernorLevel.CRUISER,
+		"human_count": 4,
+		"ai_count": 0,
+		"powerups_enabled": true,
+		"family_catchup": false,
+	}, false)
+	var p4_names: Array[String] = []
+	for k_p: KartPhysics.KartState in app.world.karts:
+		p4_names.append(k_p.display_name)
+	app.start_lesson_session(1)
+	app.sync_visuals_and_audio(0.0)
+	var tux_school_hdr: String = app.hud_overlay._tl_title_lbl.text
+	var l1_driver_name: String = app.world.karts[0].display_name
+	_expect(
+		p4_names == ["Tux", "Penny", "Wilber", "Puffy"]
+		and l1_driver_name == "Tux"
+		and tux_school_hdr == "TUX SCHOOL  |  LESSON 1",
+		"STK defaults assign Tux/Penny/Wilber/Puffy names and display 'TUX SCHOOL  |  LESSON 1' HUD header",
+		"4p=%s l1=%s hdr='%s'" % [str(p4_names), l1_driver_name, tux_school_hdr]
+	)
+
+	host_lan.leave(false)
 	app.enter_title()
 
 

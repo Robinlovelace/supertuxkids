@@ -1,18 +1,18 @@
 class_name LessonManager
 extends RefCounted
 
-## 6-Lesson Interactive RC Driving School for SuperKidsKarts.
+## 6-Lesson Interactive Tux RC Driving School for Super Tux Kids (STK).
 ##
 ## Drives RaceWorld cleanly with zero SceneTree / Node / Input dependencies:
 ##   Lesson 1: Straight and Stop (3 glowing green stop pads, hold < 0.4 u/s for 0.6 s)
 ##   Lesson 2: Gentle Corners (8 floating gold stars along a sweeping curve/chicane)
 ##   Lesson 3: The Flip! (3 progressive TOWARD passes x 3 staggered foam gates = 9 gates,
-##             fading arcs 100% -> 50% -> 0%, Chase Cam blocked for 3-star mastery)
+##             fading arcs 100% -> 50% -> 0%, Chase Cam / FPV blocked for 3-star mastery)
 ##   Lesson 4: Figure-8 Mastery (3 continuous smooth laps on backyard_figure8,
 ##             auto-fading arcs 100% -> 50% -> 0% across laps 1, 2, 3)
 ##   Lesson 5: Cone Slalom and Garage Parking (5 slalom gates/cones + 1.5 s garage bay hold)
-##   Lesson 6: Backyard Fun Race (3-lap race vs Pip & Bumble, Turbo Star + Bubble Shield,
-##             awards "Junior RC Driver" badge)
+##   Lesson 6: Backyard Fun Race (3-lap race vs Penny & Wilber, Turbo Star + Bubble Shield,
+##             awards "Junior Tux Driver" badge)
 
 const LESSON_COUNT: int = 6
 const MAX_TOTAL_STARS: int = 18
@@ -214,7 +214,7 @@ func get_lesson_catalog() -> Array[Dictionary]:
 		{
 			"id": 6,
 			"title": "Lesson 6: Backyard Fun Race",
-			"short_description": "Race 3 cheerful laps vs Pip and Bumble to win your Junior RC Driver badge!",
+			"short_description": "Race 3 cheerful laps vs Penny and Wilber to win your Junior Tux Driver badge!",
 			"track_id": "backyard_oval",
 			"default_governor": SimConstants.GovernorLevel.CRUISER,
 			"chase_cam_allowed": true,
@@ -290,9 +290,13 @@ func get_results_context() -> Dictionary:
 	}
 
 
-## Record camera mode switches so Lesson 3 enforces Chase Cam exclusion for 3-star mastery.
+## Record camera mode switches so Lesson 3 enforces follow-cam (Chase Cam / First Person) exclusion for 3-star mastery.
 func notify_camera_mode(cam_mode: int) -> void:
-	if active_lesson_id == 3 and cam_mode == SimConstants.CameraMode.CHASE_CAM and not hud_state.completed:
+	var is_follow_cam: bool = (
+		cam_mode == SimConstants.CameraMode.CHASE_CAM
+		or cam_mode == SimConstants.CameraMode.FIRST_PERSON
+	)
+	if active_lesson_id == 3 and is_follow_cam and not hud_state.completed:
 		hud_state.chase_cam_used = true
 
 
@@ -865,14 +869,14 @@ func _update_lesson_5(world: RaceWorld, pk: KartPhysics.KartState, dt: float) ->
 
 
 # ==============================================================================
-# Lesson 6: Backyard Fun Race (3 laps vs Pip & Bumble, Turbo Star + Bubble Shield)
+# Lesson 6: Backyard Fun Race (3 laps vs Penny & Wilber, Turbo Star + Bubble Shield)
 # ==============================================================================
 
 func _setup_lesson_6(world: RaceWorld) -> void:
 	var cfgs: Array[Dictionary] = [
-		{"name": "Player 1", "control_type": SimConstants.ControlType.HUMAN, "palette_index": 0},
-		{"name": "Pip", "control_type": SimConstants.ControlType.AI, "palette_index": 1},
-		{"name": "Bumble", "control_type": SimConstants.ControlType.AI, "palette_index": 2},
+		{"name": "Tux", "control_type": SimConstants.ControlType.HUMAN, "palette_index": 0},
+		{"name": "Penny", "control_type": SimConstants.ControlType.AI, "palette_index": 1},
+		{"name": "Wilber", "control_type": SimConstants.ControlType.AI, "palette_index": 2},
 	]
 	world.setup_race("backyard_oval", cfgs, SimConstants.RaceState.COUNTDOWN, 3)
 	world.set_governor(SimConstants.GovernorLevel.CRUISER)
@@ -977,20 +981,20 @@ func _calculate_stars(lid: int, pk: KartPhysics.KartState) -> int:
 func _build_summary_note(lid: int, pk: KartPhysics.KartState, stars: int) -> String:
 	if lid == 6:
 		var rank_str: String = "1st" if pk.rank == 1 else ("2nd" if pk.rank == 2 else "3rd")
-		return "Finished %s! Junior RC Driver badge earned! (%d wall bumps)" % [rank_str, pk.wall_hits]
+		return "Finished %s! Junior Tux Driver badge earned! (%d wall bumps)" % [rank_str, pk.wall_hits]
 	if lid == 3 and hud_state.chase_cam_used:
-		return "Great flip! Try without Chase Cam to earn all 3 stars."
+		return "Great flip, Tux! Try without Chase Cam or First Person to earn all 3 stars."
 	if lid == 5:
 		if pk.cone_hits == 0 and _slalom_gates_skipped == 0 and pk.wall_hits <= 2:
-			return "Super smooth slalom and spotless garage parking!"
+			return "Super smooth slalom and spotless garage parking, Tux!"
 		if _slalom_gates_skipped > 0:
 			return "Parked cleanly! (%d gates missed, %d cones nudged - weave every gate for 3 stars!)" % [_slalom_gates_skipped, pk.cone_hits]
 		return "Parked cleanly! (%d cones nudged, %d wall bumps)" % [pk.cone_hits, pk.wall_hits]
 	if stars == 3:
-		return "Smooth RC control - 3-star mastery! (%d wall bumps)" % pk.wall_hits
+		return "Smooth Tux RC control - 3-star mastery! (%d wall bumps)" % pk.wall_hits
 	if stars == 2:
-		return "Nice driving! A little smoother for 3 stars (%d wall bumps)." % pk.wall_hits
-	return "Lesson complete! Try feathering the sticks gently next time."
+		return "Nice driving with Tux! A little smoother for 3 stars (%d wall bumps)." % pk.wall_hits
+	return "Lesson complete! Try feathering the sticks gently next time, Tux!"
 
 
 # ==============================================================================
@@ -1337,12 +1341,12 @@ func _refresh_hud_lesson_6(world: RaceWorld, pk: KartPhysics.KartState) -> void:
 	hud_state.ghost_active = false
 
 	if world.race_state == SimConstants.RaceState.COUNTDOWN:
-		hud_state.prompt_text = "Get ready to race Pip and Bumble!"
+		hud_state.prompt_text = "Get ready to race Penny and Wilber!"
 		hud_state.sub_prompt = "3 laps - collect Turbo Stars and Bubble Shields!"
 	else:
 		var rank_word: String = "1st" if pk.rank == 1 else ("2nd" if pk.rank == 2 else "3rd")
 		hud_state.prompt_text = "Backyard Fun Race! Lap %d / 3 - %s Place!" % [mini(pk.lap, 3), rank_word]
-		hud_state.sub_prompt = "Finish all 3 laps to win your Junior RC Driver badge!"
+		hud_state.sub_prompt = "Finish all 3 laps to win your Junior Tux Driver badge!"
 
 
 # ==============================================================================

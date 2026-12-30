@@ -739,7 +739,7 @@ func update_hud(
 	var lesson_id: int = int(_read_prop(lesson_hud, "lesson_id", 1)) if in_tutorial else 0
 	var is_non_lap_lesson: bool = in_tutorial and (lesson_id == 1 or lesson_id == 2 or lesson_id == 3 or lesson_id == 5)
 	if in_tutorial:
-		_tl_title_lbl.text = "RC SCHOOL  |  LESSON %d" % lesson_id
+		_tl_title_lbl.text = "TUX SCHOOL  |  LESSON %d" % lesson_id
 	else:
 		_tl_title_lbl.text = track_title.to_upper()
 
@@ -917,7 +917,7 @@ func _update_orientation_pill(orient: SimConstants.OrientationState) -> void:
 
 
 func _update_tutorial_banner(lesson_hud: Variant) -> void:
-	var title: String = String(_read_prop(lesson_hud, "title", "RC Driving School"))
+	var title: String = String(_read_prop(lesson_hud, "title", "Tux RC School"))
 	var prompt: String = String(_read_prop(lesson_hud, "prompt_text", "Drive smoothly and follow the golden ring!"))
 	var sub: String = String(_read_prop(lesson_hud, "sub_prompt", ""))
 	var prog: float = clampf(float(_read_prop(lesson_hud, "step_progress", 0.0)), 0.0, 1.0)

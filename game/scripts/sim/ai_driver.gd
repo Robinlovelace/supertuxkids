@@ -1,7 +1,7 @@
 class_name AIDriver
 extends RefCounted
 
-## Friendly AI buddy controller ("Pip", "Bumble", "Ziggy", "Sunny") with:
+## Friendly AI buddy controller ("Penny", "Wilber", "Puffy", "Konqi") with:
 ##   - Branch-aware pure-pursuit Ackermann steering (handles Figure-8 crossover cleanly)
 ##   - Smooth lane offset variation
 ##   - Confetti Slow hazard avoidance & polite rival overtaking
@@ -10,11 +10,12 @@ extends RefCounted
 ##
 ## 100% pure RefCounted GDScript with zero SceneTree / Node dependencies.
 
+const AI_BUDDY_NAMES: Array[String] = ["Penny", "Wilber", "Puffy", "Konqi"]
 const LANE_PRESETS: Array[float] = [-0.95, 0.90, -0.40, 1.05]
 const SKILL_PRESETS: Array[float] = [0.95, 0.92, 0.96, 0.90]
 
 var kart_id: int = 0
-var buddy_name: String = "Pip"
+var buddy_name: String = "Penny"
 var base_lane_offset: float = 0.0
 var lane_phase: float = 0.0
 var lookahead_base: float = 3.8
@@ -23,10 +24,14 @@ var powerup_hold_timer: float = 0.0
 var last_rubberband_scale: float = 1.0
 
 
+static func get_buddy_name(p_buddy_index: int) -> String:
+	return AI_BUDDY_NAMES[posmod(p_buddy_index, AI_BUDDY_NAMES.size())]
+
+
 func _init(p_kart_id: int = 0, p_buddy_index: int = 0, p_custom_name: String = "") -> void:
 	kart_id = p_kart_id
-	var idx: int = posmod(p_buddy_index, SimConstants.AI_BUDDY_NAMES.size())
-	buddy_name = p_custom_name if p_custom_name != "" else SimConstants.AI_BUDDY_NAMES[idx]
+	var idx: int = posmod(p_buddy_index, AI_BUDDY_NAMES.size())
+	buddy_name = p_custom_name if p_custom_name != "" else AI_BUDDY_NAMES[idx]
 	base_lane_offset = LANE_PRESETS[idx]
 	base_skill = SKILL_PRESETS[idx]
 	lane_phase = float(idx) * 1.7

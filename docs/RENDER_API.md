@@ -16,7 +16,7 @@ All three modules extend `Node3D`, use static-typed Godot 4.8 GDScript targeting
 
 `class_name CameraRig` (`extends Node3D`)
 
-Owns the active `Camera3D` (`MainCamera`) and implements all three RC camera modes from `docs/GAME_DESIGN.md` with smooth exponential transitions.
+Owns the active `Camera3D` (`MainCamera`) and implements all four RC camera modes with smooth exponential transitions.
 
 ### Mode Constants
 
@@ -25,25 +25,28 @@ Matches `SimConstants.CameraMode` directly:
 - `CameraRig.MODE_FIXED_OVERHEAD = 0` (`SimConstants.CameraMode.FIXED_OVERHEAD`) - Default. Stationary high-angle overhead viewpoint framing 100% of the active track from `TrackData.get_camera_presets()["overhead"]` with zero pan or yaw rotation. Automatically widens vertical FOV slightly on narrower-than-16:9 tablets so horizontal track borders never clip.
 - `CameraRig.MODE_DRIVER_STAND = 1` (alias `MODE_DRIVERS_STAND = 1`, `SimConstants.CameraMode.DRIVERS_STAND`) - Stationary world-anchored elevated rostrum on the south edge (`presets["drivers_stand"]["pos"]`). Gently pans look-at target within `pan_bounds` and adjusts FOV (`38..62 deg`) to frame all active `HUMAN` karts (1-4 players) comfortably. Never orbits behind a kart.
 - `CameraRig.MODE_CHASE_CAM = 2` (`SimConstants.CameraMode.CHASE_CAM`) - Classic behind-the-primary-kart camera (`CHASE_DISTANCE = 4.5`, `CHASE_HEIGHT = 2.2`, smooth yaw damping) for compare-and-verify RC orientation learning.
+- `CameraRig.MODE_FIRST_PERSON = 3` (`SimConstants.CameraMode.FIRST_PERSON`) - Cockpit/bonnet First-Person (FPV) camera mounted on the primary kart (`FPV_HEIGHT = 1.08`, `FPV_FOV = 70.0 deg`, `FPV_NEAR = 0.12`, subtle damped chassis roll/pitch feel) framing the front nose, white racing stripe, turning front wheels, headlight beams, and track ahead with zero positional lag.
 
 ### Public Methods
 
 - `set_track(track: TrackData) -> void`
   Loads `overhead`, `drivers_stand`, `chase`, and `cam_forward_2d` presets from `track.get_camera_presets()` and snaps stationary modes cleanly to the new track bounds.
 - `cycle_mode(chase_allowed: bool = true) -> int`
-  Cycles `FIXED_OVERHEAD -> DRIVER_STAND -> CHASE_CAM -> FIXED_OVERHEAD` (or skips `CHASE_CAM` when `chase_allowed == false`, e.g. Lesson 3 mastery). Returns the new mode integer.
+  Cycles `FIXED_OVERHEAD -> DRIVER_STAND -> CHASE_CAM -> FIRST_PERSON -> FIXED_OVERHEAD` (or skips both `CHASE_CAM` and `FIRST_PERSON` when `chase_allowed == false`, e.g. Lesson 3 mastery). Returns the new mode integer.
 - `set_mode(mode: int, immediate: bool = false) -> void`
-  Switches directly to mode `0`, `1`, or `2`. Pass `immediate = true` to snap without transition blending.
+  Switches directly to mode `0`, `1`, `2`, or `3`. Pass `immediate = true` to snap without transition blending.
+- `sync_mode_forward(karts: Array, primary_idx: int = 0) -> void`
+  Immediately synchronises the cached 2D camera forward vector after switching modes without skipping smooth camera transitions.
 - `snap_to_target(karts: Array = [], primary_idx: int = 0) -> void`
   Immediately snaps the camera pose to the active mode's target (useful after track changes or race resets).
 - `update_camera(dt: float, karts: Array, primary_idx: int = 0) -> void`
-  Updates camera transform, look-at target, FOV, and cached 2D forward vector smoothly each frame. Accepts both typed `Array[KartPhysics.KartState]` (such as `world.karts`) and untyped `Array`.
+  Updates camera transform, look-at target, FOV, near clip, and cached 2D forward vector smoothly each frame. Accepts both typed `Array[KartPhysics.KartState]` (such as `world.karts`) and untyped `Array`.
 - `get_camera_forward_2d() -> Vector2`
-  Returns the normalised 2D simulation-plane forward vector for `RaceWorld.set_camera_forward_2d(...)` and `AWAY` / `SIDEWAYS` / `TOWARD` classification.
+  Returns the normalised 2D simulation-plane forward vector for `RaceWorld.set_camera_forward_2d(...)` and `AWAY` / `SIDEWAYS` / `TOWARD` classification. In `MODE_FIRST_PERSON`, this aligns with the primary kart's forward heading so orientation stays `AWAY`.
 - `get_mode() -> int`
-  Returns the active mode index (`0..2`).
+  Returns the active mode index (`0..3`).
 - `get_mode_name() -> String`
-  Returns `"Fixed Overhead"`, `"Elevated Driver's Stand"`, or `"Chase Cam"` (from `SimConstants.CAMERA_MODE_NAMES`).
+  Returns `"Fixed Overhead"`, `"Elevated Driver's Stand"`, `"Chase Cam"`, or `"First Person"` (from `SimConstants.CAMERA_MODE_NAMES`).
 - `get_camera() -> Camera3D`
   Returns the owned `Camera3D` child node.
 
@@ -126,6 +129,10 @@ Dynamically manages procedural 3D toy RC kart visuals and power-up VFX for up to
 
 - `sync_karts(world: RaceWorld, turn_arc_opacity: float = 1.0, time_s: float = 0.0) -> void`
   Spawns, updates, or hides up to 4 kart visuals (rebuilding cleanly if a slot's `palette_index` changes) and synchronises all orientation cues and power-up VFX.
+- `set_first_person_kart(kart_id: int) -> void`
+  Hides cockpit/rear blocking meshes (seat, driver helmet, visor, roll bar, rear spoiler, and antenna) ONLY on the active First-Person kart while keeping the front bonnet, turning front wheels, headlights, ground ring, and turn arcs visible, and keeps Bubble Shield / Confetti / Magnet VFX clear of the cockpit lens. Passing `-1` restores all hidden meshes immediately.
+- `get_first_person_kart() -> int`
+  Returns the active First-Person `kart_id`, or `-1` when disabled.
 - `set_fast_mode(enabled: bool) -> void`
   Disables kart shadow casting when `enabled == true` for `--ci-fast` software rendering.
 - `get_kart_node(kart_id: int) -> Node3D`
