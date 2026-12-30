@@ -1,0 +1,511 @@
+class_name CalibrationWizard
+extends RefCounted
+
+## Interactive 4-step (+ live test drive) RC transmitter calibration state machine.
+##
+## Steps (matching docs/GAME_DESIGN.md Section 2):
+##   Step 0 HANDS_OFF:       Captures resting centre/bottom values over 0.5 s and
+##                           flags potential ratcheted (non-spring-centred) axes.
+##   Step 1 STIR_CIRCLES:    Records actual per-axis [min, max] bounds across all axes.
+##   Step 2 ASSIGN_THROTTLE: Detects dominant moved axis for "Push Throttle UP",
+##                           determines inversion, and detects ratcheted vs spring-centred.
+##   Step 3 ASSIGN_STEER:    Detects dominant moved axis (excluding throttle axis) for
+##                           "Push Steer RIGHT" and determines inversion.
+##   Step 4 TEST_DRIVE:      Produces a live calibrated T12Profile + live conditioned
+##                           throttle/steer preview ready to verify and save.
+
+const T12 = preload("t12_input.gd")
+
+signal step_changed(new_step: int, title: String)
+signal calibration_ready(profile: T12.T12Profile)
+
+enum Step {
+	HANDS_OFF = 0,
+	STIR_CIRCLES = 1,
+	ASSIGN_THROTTLE = 2,
+	ASSIGN_STEER = 3,
+	TEST_DRIVE = 4,
+}
+
+const DEFAULT_HANDS_OFF_DURATION: float = 0.5
+const DEFAULT_ASSIGN_HOLD_DURATION: float = 0.35
+const ASSIGN_MOVE_THRESHOLD: float = 0.45
+const MIN_STIR_SPAN_READY: float = 1.0
+const TARGET_STIR_SPAN: float = 1.5
+const RATCHET_REST_FRACTION: float = 0.22
+const RATCHET_RAW_REST_THRESHOLD: float = 0.65
+
+# Configuration knobs
+var hands_off_duration: float = DEFAULT_HANDS_OFF_DURATION
+var assign_hold_duration: float = DEFAULT_ASSIGN_HOLD_DURATION
+var auto_advance_stir: bool = false
+var stir_auto_hold_duration: float = 0.35
+
+# Target device metadata
+var device_name: String = ""
+var device_guid: String = ""
+var axis_count: int = T12.DEFAULT_AXIS_COUNT
+var base_preset: int = T12.Preset.T12_TWIN_STICK
+
+# State machine readouts (directly consumable by UI)
+var step: Step = Step.HANDS_OFF
+var progress: float = 0.0
+var title_text: String = ""
+var status_text: String = ""
+var step_elapsed: float = 0.0
+
+# Live per-axis telemetry
+var active_axes: PackedFloat32Array = PackedFloat32Array()
+var rest_values: PackedFloat32Array = PackedFloat32Array()
+var axis_min: PackedFloat32Array = PackedFloat32Array()
+var axis_max: PackedFloat32Array = PackedFloat32Array()
+var axis_rest_extreme_flags: Array[bool] = []
+
+# Detected assignment results
+var detected_throttle_axis: int = -1
+var detected_throttle_inverted: bool = false
+var detected_ratcheted_throttle: bool = false
+var detected_steer_axis: int = -1
+var detected_steer_inverted: bool = false
+
+# Live Step 4 Test Drive preview
+var built_profile: T12.T12Profile = null
+var preview_raw_throttle: float = 0.0
+var preview_raw_steer: float = 0.0
+var preview_throttle: float = 0.0
+var preview_steer: float = 0.0
+
+# Internal accumulators
+var _rest_sums: PackedFloat64Array = PackedFloat64Array()
+var _rest_samples: int = 0
+var _stir_full_hold: float = 0.0
+var _candidate_axis: int = -1
+var _candidate_sign: float = 0.0
+var _assign_hold: float = 0.0
+
+
+func _init() -> void:
+	start("RC Controller", "", T12.DEFAULT_AXIS_COUNT)
+
+
+func start(
+	p_device_name: String,
+	p_device_guid: String = "",
+	p_axis_count: int = T12.DEFAULT_AXIS_COUNT,
+	p_preset: int = -1
+) -> void:
+	device_name = p_device_name
+	device_guid = p_device_guid
+	axis_count = clampi(p_axis_count, 2, 16)
+	if p_preset >= 0:
+		base_preset = p_preset
+	else:
+		base_preset = (
+			T12.Preset.T12_TWIN_STICK
+			if T12.is_rc_transmitter_name(device_name)
+			else T12.Preset.STANDARD_GAMEPAD
+		)
+	reset()
+
+
+func reset() -> void:
+	step = Step.HANDS_OFF
+	progress = 0.0
+	step_elapsed = 0.0
+
+	active_axes.resize(axis_count)
+	active_axes.fill(0.0)
+	rest_values.resize(axis_count)
+	rest_values.fill(0.0)
+	axis_min.resize(axis_count)
+	axis_min.fill(0.0)
+	axis_max.resize(axis_count)
+	axis_max.fill(0.0)
+	axis_rest_extreme_flags.clear()
+	for _i: int in range(axis_count):
+		axis_rest_extreme_flags.append(false)
+
+	_rest_sums.resize(axis_count)
+	_rest_sums.fill(0.0)
+	_rest_samples = 0
+	_stir_full_hold = 0.0
+	_candidate_axis = -1
+	_candidate_sign = 0.0
+	_assign_hold = 0.0
+
+	detected_throttle_axis = -1
+	detected_throttle_inverted = false
+	detected_ratcheted_throttle = false
+	detected_steer_axis = -1
+	detected_steer_inverted = false
+
+	built_profile = null
+	preview_raw_throttle = 0.0
+	preview_raw_steer = 0.0
+	preview_throttle = 0.0
+	preview_steer = 0.0
+
+	_refresh_step_copy()
+	step_changed.emit(int(step), title_text)
+
+
+func restart_step() -> void:
+	step_elapsed = 0.0
+	progress = 0.0
+	_candidate_axis = -1
+	_candidate_sign = 0.0
+	_assign_hold = 0.0
+	_stir_full_hold = 0.0
+	match step:
+		Step.HANDS_OFF:
+			_rest_sums.fill(0.0)
+			_rest_samples = 0
+		Step.STIR_CIRCLES:
+			for i: int in range(axis_count):
+				axis_min[i] = rest_values[i]
+				axis_max[i] = rest_values[i]
+		Step.ASSIGN_THROTTLE:
+			detected_throttle_axis = -1
+			detected_throttle_inverted = false
+		Step.ASSIGN_STEER:
+			detected_steer_axis = -1
+			detected_steer_inverted = false
+		Step.TEST_DRIVE:
+			pass
+	_refresh_step_copy()
+
+
+## Feeds one frame of raw controller axes (length >= 2) and timestep dt (seconds).
+func update(raw_axes: PackedFloat32Array, dt: float) -> void:
+	var safe_dt: float = clampf(dt, 0.0, 0.25)
+	if raw_axes.size() > axis_count and step == Step.HANDS_OFF and _rest_samples == 0:
+		axis_count = clampi(raw_axes.size(), 2, 16)
+		reset()
+
+	for i: int in range(axis_count):
+		active_axes[i] = clampf(raw_axes[i], -1.0, 1.0) if i < raw_axes.size() else 0.0
+
+	step_elapsed += safe_dt
+
+	match step:
+		Step.HANDS_OFF:
+			_update_hands_off()
+		Step.STIR_CIRCLES:
+			_update_stir_circles(safe_dt)
+		Step.ASSIGN_THROTTLE:
+			_update_assign_throttle(safe_dt)
+		Step.ASSIGN_STEER:
+			_update_assign_steer(safe_dt)
+		Step.TEST_DRIVE:
+			_update_test_drive()
+
+
+func _update_hands_off() -> void:
+	_rest_samples += 1
+	for i: int in range(axis_count):
+		_rest_sums[i] += active_axes[i]
+		rest_values[i] = float(_rest_sums[i] / float(_rest_samples))
+
+	progress = clampf(step_elapsed / maxf(hands_off_duration, 0.01), 0.0, 1.0)
+	status_text = "Hands off both sticks! Measuring centre... %d%%" % int(round(progress * 100.0))
+
+	if step_elapsed >= hands_off_duration and _rest_samples >= 1:
+		var any_extreme: bool = false
+		for i: int in range(axis_count):
+			axis_min[i] = rest_values[i]
+			axis_max[i] = rest_values[i]
+			var is_extreme: bool = absf(rest_values[i]) >= RATCHET_RAW_REST_THRESHOLD
+			axis_rest_extreme_flags[i] = is_extreme
+			if is_extreme:
+				any_extreme = true
+		# Preliminary hint before Step 2 identifies the exact throttle axis
+		detected_ratcheted_throttle = any_extreme
+		_enter_step(Step.STIR_CIRCLES)
+
+
+func _update_stir_circles(dt: float) -> void:
+	var spans: Array[float] = []
+	spans.resize(axis_count)
+	for i: int in range(axis_count):
+		axis_min[i] = minf(axis_min[i], active_axes[i])
+		axis_max[i] = maxf(axis_max[i], active_axes[i])
+		spans[i] = axis_max[i] - axis_min[i]
+
+	var sorted_spans: Array[float] = spans.duplicate()
+	sorted_spans.sort()
+	sorted_spans.reverse()
+	var top1: float = sorted_spans[0] if sorted_spans.size() >= 1 else 0.0
+	var top2: float = sorted_spans[1] if sorted_spans.size() >= 2 else 0.0
+	var cov1: float = clampf(top1 / TARGET_STIR_SPAN, 0.0, 1.0)
+	var cov2: float = clampf(top2 / TARGET_STIR_SPAN, 0.0, 1.0)
+	progress = (cov1 + cov2) * 0.5
+
+	var ready_axes: int = get_stirred_axis_count()
+	if ready_axes >= 2:
+		status_text = "Great! Full stick range recorded on %d axes. Click Next when ready." % ready_axes
+		if auto_advance_stir and progress >= 0.95:
+			_stir_full_hold += dt
+			if _stir_full_hold >= stir_auto_hold_duration:
+				_enter_step(Step.ASSIGN_THROTTLE)
+	else:
+		status_text = "Stir both sticks in big circles to reach every corner (%d%%)" % int(round(progress * 100.0))
+
+
+func _update_assign_throttle(dt: float) -> void:
+	_expand_bounds_from_active()
+	var best_idx: int = -1
+	var best_abs: float = 0.0
+	var best_delta: float = 0.0
+
+	for i: int in range(axis_count):
+		var delta: float = active_axes[i] - rest_values[i]
+		var a: float = absf(delta)
+		if a > best_abs:
+			best_abs = a
+			best_idx = i
+			best_delta = delta
+
+	if best_idx >= 0 and best_abs >= ASSIGN_MOVE_THRESHOLD:
+		var dir_sign: float = signf(best_delta)
+		if best_idx == _candidate_axis and dir_sign == _candidate_sign:
+			_assign_hold += dt
+		else:
+			_candidate_axis = best_idx
+			_candidate_sign = dir_sign
+			_assign_hold = dt
+
+		progress = clampf(_assign_hold / maxf(assign_hold_duration, 0.01), 0.0, 1.0)
+		status_text = "Hold Throttle UP on Axis %d... %d%%" % [best_idx + 1, int(round(progress * 100.0))]
+
+		if _assign_hold >= assign_hold_duration:
+			detected_throttle_axis = _candidate_axis
+			# Pushing UP should map to +1.0; if raw moved negatively from rest, invert it
+			detected_throttle_inverted = (_candidate_sign < 0.0)
+			detected_ratcheted_throttle = _classify_throttle_ratcheted(
+				detected_throttle_axis,
+				detected_throttle_inverted
+			)
+			_enter_step(Step.ASSIGN_STEER)
+	else:
+		_candidate_axis = -1
+		_candidate_sign = 0.0
+		_assign_hold = 0.0
+		progress = 0.0
+		status_text = "Push your THROTTLE stick UP (forward) and hold briefly."
+
+
+func _update_assign_steer(dt: float) -> void:
+	_expand_bounds_from_active()
+	var best_idx: int = -1
+	var best_abs: float = 0.0
+	var best_delta: float = 0.0
+
+	for i: int in range(axis_count):
+		if i == detected_throttle_axis:
+			continue
+		var delta: float = active_axes[i] - rest_values[i]
+		var a: float = absf(delta)
+		if a > best_abs:
+			best_abs = a
+			best_idx = i
+			best_delta = delta
+
+	if best_idx >= 0 and best_abs >= ASSIGN_MOVE_THRESHOLD:
+		var dir_sign: float = signf(best_delta)
+		if best_idx == _candidate_axis and dir_sign == _candidate_sign:
+			_assign_hold += dt
+		else:
+			_candidate_axis = best_idx
+			_candidate_sign = dir_sign
+			_assign_hold = dt
+
+		progress = clampf(_assign_hold / maxf(assign_hold_duration, 0.01), 0.0, 1.0)
+		status_text = "Hold Steer RIGHT on Axis %d... %d%%" % [best_idx + 1, int(round(progress * 100.0))]
+
+		if _assign_hold >= assign_hold_duration:
+			detected_steer_axis = _candidate_axis
+			# Pushing RIGHT should map to +1.0 (Orange); if raw moved negatively, invert it
+			detected_steer_inverted = (_candidate_sign < 0.0)
+			built_profile = apply_to_profile()
+			_enter_step(Step.TEST_DRIVE)
+			calibration_ready.emit(built_profile)
+	else:
+		_candidate_axis = -1
+		_candidate_sign = 0.0
+		_assign_hold = 0.0
+		progress = 0.0
+		status_text = "Now push your STEERING stick RIGHT (Orange) and hold briefly."
+
+
+func _update_test_drive() -> void:
+	if built_profile == null:
+		built_profile = apply_to_profile()
+	var t_idx: int = built_profile.throttle_axis.axis_index
+	var s_idx: int = built_profile.steer_axis.axis_index
+	preview_raw_throttle = active_axes[t_idx] if (t_idx >= 0 and t_idx < active_axes.size()) else 0.0
+	preview_raw_steer = active_axes[s_idx] if (s_idx >= 0 and s_idx < active_axes.size()) else 0.0
+	preview_throttle = T12.condition_profile_throttle(preview_raw_throttle, built_profile, false, 1.0)
+	preview_steer = T12.condition_profile_steer(preview_raw_steer, built_profile, 1.0)
+	progress = 1.0
+	var mode_tag: String = "Ratcheted" if built_profile.ratcheted_throttle else "Spring-centred"
+	status_text = "Test drive! Throttle (%s): %+d%%  |  Steer: %+d%%" % [
+		mode_tag,
+		int(round(preview_throttle * 100.0)),
+		int(round(preview_steer * 100.0)),
+	]
+
+
+func _expand_bounds_from_active() -> void:
+	for i: int in range(axis_count):
+		axis_min[i] = minf(axis_min[i], active_axes[i])
+		axis_max[i] = maxf(axis_max[i], active_axes[i])
+
+
+func _classify_throttle_ratcheted(axis_idx: int, inverted: bool) -> bool:
+	if axis_idx < 0 or axis_idx >= axis_count:
+		return false
+	var lo: float = axis_min[axis_idx]
+	var hi: float = axis_max[axis_idx]
+	var span: float = hi - lo
+	if span < 0.25:
+		return absf(rest_values[axis_idx]) >= RATCHET_RAW_REST_THRESHOLD
+	var rest_frac: float = clampf((rest_values[axis_idx] - lo) / span, 0.0, 1.0)
+	if inverted:
+		# Inverted axis: physical bottom stop sits near hi (rest_frac near 1.0)
+		return rest_frac >= (1.0 - RATCHET_REST_FRACTION)
+	# Non-inverted axis: physical bottom stop sits near lo (rest_frac near 0.0)
+	return rest_frac <= RATCHET_REST_FRACTION
+
+
+## Advances out of STIR_CIRCLES once >= 2 axes have meaningful travel (or force=true).
+func confirm_step(force: bool = false) -> bool:
+	if step == Step.STIR_CIRCLES:
+		if force or can_advance():
+			_enter_step(Step.ASSIGN_THROTTLE)
+			return true
+		return false
+	return false
+
+
+func can_advance() -> bool:
+	if step == Step.STIR_CIRCLES:
+		return get_stirred_axis_count() >= 2
+	return step == Step.TEST_DRIVE
+
+
+func get_stirred_axis_count() -> int:
+	var count: int = 0
+	for i: int in range(axis_count):
+		if (axis_max[i] - axis_min[i]) >= MIN_STIR_SPAN_READY:
+			count += 1
+	return count
+
+
+func is_complete() -> bool:
+	return step == Step.TEST_DRIVE and built_profile != null
+
+
+## Builds or updates a T12Profile with all measured bounds, axis bindings,
+## inversion flags, and ratcheted throttle detection.
+func apply_to_profile(target_profile: T12.T12Profile = null) -> T12.T12Profile:
+	var profile: T12.T12Profile = (
+		target_profile
+		if target_profile != null
+		else T12.T12Profile.make_preset(base_preset, device_name, device_guid)
+	)
+	profile.device_name = device_name
+	profile.device_guid = device_guid
+	profile.profile_key = T12.make_profile_key(device_name, device_guid)
+	profile.preset = base_preset
+
+	if detected_throttle_axis >= 0 and detected_throttle_axis < axis_count:
+		var t_idx: int = detected_throttle_axis
+		var t_lo: float = axis_min[t_idx]
+		var t_hi: float = axis_max[t_idx]
+		if (t_hi - t_lo) < 0.2:
+			t_lo = -1.0
+			t_hi = 1.0
+		profile.throttle_axis.axis_index = t_idx
+		profile.throttle_axis.min_val = t_lo
+		profile.throttle_axis.max_val = t_hi
+		profile.throttle_axis.center_val = clampf(rest_values[t_idx], t_lo, t_hi)
+		profile.throttle_axis.inverted = detected_throttle_inverted
+		profile.ratcheted_throttle = detected_ratcheted_throttle
+
+	if detected_steer_axis >= 0 and detected_steer_axis < axis_count:
+		var s_idx: int = detected_steer_axis
+		var s_lo: float = axis_min[s_idx]
+		var s_hi: float = axis_max[s_idx]
+		if (s_hi - s_lo) < 0.2:
+			s_lo = -1.0
+			s_hi = 1.0
+		profile.steer_axis.axis_index = s_idx
+		profile.steer_axis.min_val = s_lo
+		profile.steer_axis.max_val = s_hi
+		profile.steer_axis.center_val = clampf(rest_values[s_idx], s_lo, s_hi)
+		profile.steer_axis.inverted = detected_steer_inverted
+
+	# Preserve T12 Aux Ch5 governor binding if it does not collide with throttle/steer
+	if base_preset == T12.Preset.T12_TWIN_STICK or base_preset == T12.Preset.T12_SINGLE_STICK:
+		if profile.aux_governor_axis == detected_throttle_axis or profile.aux_governor_axis == detected_steer_axis:
+			profile.aux_governor_axis = -1
+
+	profile.calibrated = (detected_throttle_axis >= 0 and detected_steer_axis >= 0)
+	built_profile = profile
+	return profile
+
+
+func get_status_dict() -> Dictionary:
+	return {
+		"step": int(step),
+		"step_name": Step.keys()[int(step)],
+		"title": title_text,
+		"status": status_text,
+		"progress": progress,
+		"can_advance": can_advance(),
+		"is_complete": is_complete(),
+		"active_axes": active_axes.duplicate(),
+		"axis_min": axis_min.duplicate(),
+		"axis_max": axis_max.duplicate(),
+		"rest_values": rest_values.duplicate(),
+		"throttle_axis": detected_throttle_axis,
+		"throttle_inverted": detected_throttle_inverted,
+		"ratcheted_throttle": detected_ratcheted_throttle,
+		"steer_axis": detected_steer_axis,
+		"steer_inverted": detected_steer_inverted,
+		"preview_throttle": preview_throttle,
+		"preview_steer": preview_steer,
+		"preview_raw_throttle": preview_raw_throttle,
+		"preview_raw_steer": preview_raw_steer,
+	}
+
+
+func _enter_step(next_step: Step) -> void:
+	step = next_step
+	step_elapsed = 0.0
+	progress = 1.0 if next_step == Step.TEST_DRIVE else 0.0
+	_candidate_axis = -1
+	_candidate_sign = 0.0
+	_assign_hold = 0.0
+	_stir_full_hold = 0.0
+	_refresh_step_copy()
+	step_changed.emit(int(step), title_text)
+
+
+func _refresh_step_copy() -> void:
+	match step:
+		Step.HANDS_OFF:
+			title_text = "Step 1 of 4: Hands Off Sticks"
+			status_text = "Let go of both sticks so we can measure resting centre."
+		Step.STIR_CIRCLES:
+			title_text = "Step 2 of 4: Stir Big Circles"
+			status_text = "Move both sticks in big circles around the edges."
+		Step.ASSIGN_THROTTLE:
+			title_text = "Step 3 of 4: Push Throttle UP"
+			status_text = "Push your THROTTLE stick UP (forward) and hold briefly."
+		Step.ASSIGN_STEER:
+			title_text = "Step 3b of 4: Push Steer RIGHT"
+			status_text = "Now push your STEERING stick RIGHT (Orange) and hold briefly."
+		Step.TEST_DRIVE:
+			title_text = "Step 4 of 4: Test Drive"
+			status_text = "Try both sticks! Check the preview before saving."

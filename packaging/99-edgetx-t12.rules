@@ -1,0 +1,30 @@
+# SuperKidsKarts - Linux udev rules for RadioMaster / Jumper T12 (EdgeTX / OpenTX) USB HID controllers
+#
+# Grants non-root desktop users (via systemd uaccess ACLs and plugdev group)
+# plug-and-play access to EdgeTX/OpenTX transmitters in "USB Joystick (HID)" mode.
+#
+# Install:
+#   sudo cp 99-edgetx-t12.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger
+# Then unplug and reconnect your transmitter over USB-C.
+
+# STMicroelectronics / OpenTX & legacy EdgeTX USB HID Joystick (0483:5710)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="5710", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5710", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="input", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5710", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# pid.codes / EdgeTX & OpenTX USB HID Joystick (1209:4f54)
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="4f54", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f54", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="input", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f54", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# STMicroelectronics / OpenTX & EdgeTX Composite USB HID / Storage interface (0483:5720)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="5720", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5720", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="input", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5720", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# pid.codes / EdgeTX Secondary USB HID Joystick interface (1209:4f55)
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="4f55", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f55", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+SUBSYSTEM=="input", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f55", MODE="0660", GROUP="plugdev", TAG+="uaccess"

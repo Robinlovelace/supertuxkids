@@ -1,0 +1,275 @@
+name: CI & 4-Platform Packaging
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Godot export mode (release or debug)"
+        required: false
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_TEMPLATE_DIR: "4.8.stable"
+  GODOT_RELEASE_BASE: "https://github.com/godotengine/godot/releases/download/4.8-stable"
+
+jobs:
+  unit-tests:
+    name: Headless Unit Tests & Packaging Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot 4.8 Linux editor binary
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/godot-bin
+          key: godot-bin-${{ runner.os }}-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot 4.8 Linux editor binary
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/godot-bin
+          curl -fL --retry 3 -o /tmp/godot.zip "${GODOT_RELEASE_BASE}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -oq /tmp/godot.zip -d ~/.cache/godot-bin
+          chmod +x ~/.cache/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64
+          rm -f /tmp/godot.zip
+
+      - name: Validate packaging scripts and desktop file
+        run: |
+          bash -n packaging/build_all.sh
+          bash -n packaging/verify_packages.sh
+          sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
+          desktop-file-validate packaging/superkidskarts.desktop
+
+      - name: Import Godot project and run headless unit tests
+        run: |
+          GODOT_BIN="$HOME/.cache/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64"
+          "$GODOT_BIN" --version
+          "$GODOT_BIN" --headless --path game --import
+          shopt -s nullglob
+          if [[ -f game/tests/run_tests.gd ]]; then
+            echo "==> Running res://tests/run_tests.gd"
+            "$GODOT_BIN" --headless --path game --script res://tests/run_tests.gd
+          else
+            test_files=(game/tests/test_*.gd)
+            if [[ ${#test_files[@]} -eq 0 ]]; then
+              echo "No test files found in game/tests/"
+              exit 1
+            fi
+            for tf in "${test_files[@]}"; do
+              rel="res://tests/$(basename "$tf")"
+              echo "==> Running $rel"
+              "$GODOT_BIN" --headless --path game --script "$rel"
+            done
+          fi
+
+  package-all:
+    name: Build & Verify 4-Platform Packages
+    runs-on: ubuntu-latest
+    needs: [unit-tests]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up OpenJDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK packages required by Godot 4.8
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.1.0"
+
+      - name: Cache Godot 4.8 binary and export templates
+        id: cache-godot-all
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/godot-bin
+            ~/.local/share/godot/export_templates/4.8.stable
+          key: godot-full-${{ runner.os }}-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot 4.8 binary and export templates
+        if: steps.cache-godot-all.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/godot-bin ~/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}
+          if [[ ! -x ~/.cache/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64 ]]; then
+            curl -fL --retry 3 -o /tmp/godot.zip "${GODOT_RELEASE_BASE}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+            unzip -oq /tmp/godot.zip -d ~/.cache/godot-bin
+            chmod +x ~/.cache/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64
+            rm -f /tmp/godot.zip
+          fi
+          curl -fL --retry 3 -o /tmp/templates.tpz "${GODOT_RELEASE_BASE}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          mkdir -p /tmp/templates_stage
+          unzip -oq /tmp/templates.tpz -d /tmp/templates_stage
+          mv /tmp/templates_stage/templates/* ~/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/
+          rm -rf /tmp/templates_stage /tmp/templates.tpz
+
+      - name: Prepare Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          KS_PATH="$RUNNER_TEMP/superkidskarts.keystore"
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$ANDROID_KEYSTORE_USER" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_PATH" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android" >> "$GITHUB_ENV"
+          fi
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android" >> "$GITHUB_ENV"
+
+      - name: Build all 4 platform packages
+        run: |
+          MODE="${{ github.event.inputs.build_mode || 'release' }}"
+          ./packaging/build_all.sh \
+            --platform all \
+            --mode "$MODE" \
+            --godot "$HOME/.cache/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64"
+
+      - name: Verify all 4 platform packages
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq desktop-file-utils
+          ./packaging/verify_packages.sh --platform all
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: superkidskarts-linux-x86_64
+          path: dist/linux/SuperKidsKarts-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: superkidskarts-windows-x86_64
+          path: dist/windows/SuperKidsKarts-windows-x86_64.zip
+          if-no-files-found: error
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: superkidskarts-macos-universal
+          path: dist/macos/SuperKidsKarts-macOS.zip
+          if-no-files-found: error
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: superkidskarts-android-apk
+          path: dist/android/SuperKidsKarts.apk
+          if-no-files-found: error
+
+      - name: Upload SHA-256 checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: superkidskarts-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  verify-windows:
+    name: Native Windows Launch Smoke Test
+    runs-on: windows-latest
+    needs: [package-all]
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: superkidskarts-windows-x86_64
+          path: dist-win
+
+      - name: Extract and launch headless on Windows
+        shell: pwsh
+        run: |
+          Expand-Archive -Path dist-win/SuperKidsKarts-windows-x86_64.zip -DestinationPath dist-win/unpacked -Force
+          $exe = Get-ChildItem -Path dist-win/unpacked -Recurse -Filter "SuperKidsKarts.exe" | Select-Object -First 1
+          if (-not $exe) { throw "SuperKidsKarts.exe not found in zip" }
+          & $exe.FullName --headless --quit
+          if ($LASTEXITCODE -ne 0) { throw "Windows headless launch failed with exit code $LASTEXITCODE" }
+
+  verify-macos:
+    name: Native macOS Bundle & Launch Smoke Test
+    runs-on: macos-latest
+    needs: [package-all]
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: superkidskarts-macos-universal
+          path: dist-mac
+
+      - name: Verify Mach-O universal architectures, ad-hoc sign, and launch headless
+        run: |
+          unzip -q dist-mac/SuperKidsKarts-macOS.zip -d dist-mac/unpacked
+          APP="dist-mac/unpacked/SuperKidsKarts.app"
+          plutil -lint "$APP/Contents/Info.plist"
+          lipo -info "$APP/Contents/MacOS/SuperKidsKarts"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          "$APP/Contents/MacOS/SuperKidsKarts" --headless --quit
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [package-all, verify-windows, verify-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/SuperKidsKarts-linux-x86_64.tar.gz
+            release-assets/SuperKidsKarts-windows-x86_64.zip
+            release-assets/SuperKidsKarts-macOS.zip
+            release-assets/SuperKidsKarts.apk
+            release-assets/SHA256SUMS.txt
