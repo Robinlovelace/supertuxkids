@@ -1,0 +1,107 @@
+# Build outputs and caches
+build/
+dist/
+out/
+bin/
+obj/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.msi
+*.dmg
+*.pkg
+*.deb
+*.rpm
+*.AppImage
+*.flatpak
+
+# Rust / Cargo
+target/
+**/*.rs.bk
+
+# Node / JS / TS / Bun / WASM
+node_modules/
+.npm/
+.pnpm-store/
+.vite/
+.parcel-cache/
+.turbo/
+pkg/
+wasm-pkg/
+
+# Zig
+zig-cache/
+.zig-cache/
+zig-out/
+
+# Bloodlang
+.blood/
+*.blood-cache
+
+# C / C++ / CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+*.ninja
+.ninja_deps
+.ninja_log
+
+# Godot / Odin / MoonBit
+.godot/
+.import/
+*.import
+_build/
+target-moon/
+
+# Android / Gradle / Java
+.gradle/
+.cxx/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jar
+*.keystore
+*.jks
+captures/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test and screenshot artifacts
+test-results/
+playwright-report/
+blob-report/
+coverage/
+*.lcov
+*.log
+*.tmp
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# IDE and OS files
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
