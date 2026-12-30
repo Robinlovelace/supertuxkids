@@ -37,10 +37,26 @@ class ConfettiPatchState:
 	var grace_timer: float = SimConstants.CONFETTI_PATCH_GRACE
 
 
+class GoldCoinState:
+	extends RefCounted
+	var coin_id: int = 0
+	var home_pos: Vector2 = Vector2.ZERO
+	var pos: Vector2 = Vector2.ZERO
+	var active: bool = true
+	var respawn_timer: float = 0.0
+
+	func reset() -> void:
+		pos = home_pos
+		active = true
+		respawn_timer = 0.0
+
+
 var enabled: bool = true
 var boost_pads_enabled: bool = true
+var coins_enabled: bool = true
 var allowed_powerups: Array[SimConstants.PowerupType] = []
 var item_pads: Array[ItemPadState] = []
+var gold_coins: Array[GoldCoinState] = []
 var confetti_patches: Array[ConfettiPatchState] = []
 var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
@@ -64,6 +80,7 @@ func set_allowed_powerups(types: Array[SimConstants.PowerupType]) -> void:
 func setup_from_track(track: TrackData) -> void:
 	allowed_powerups.clear()
 	item_pads.clear()
+	gold_coins.clear()
 	confetti_patches.clear()
 	_next_patch_id = 1
 	rng.seed = _seed_value
@@ -78,6 +95,22 @@ func setup_from_track(track: TrackData) -> void:
 		st.respawn_timer = 0.0
 		item_pads.append(st)
 
+	# Place plenty of shiny spinning Gold Coins along the track for Big Wheels upgrades!
+	var n_coins: int = SimConstants.COIN_COUNT_PER_TRACK
+	var lat_wave: float = minf(track.road_half_width * 0.42, 1.35)
+	for i: int in range(n_coins):
+		var prog: float = fposmod(0.06 + (float(i) / float(n_coins)) * 0.90, 1.0)
+		var samp: TrackData.SplineSample = track.sample_at_progress(prog)
+		var lat_off: float = sin(float(i) * 1.15) * lat_wave
+		var cpos: Vector2 = samp.pos + samp.normal_left * lat_off
+		var coin := GoldCoinState.new()
+		coin.coin_id = i
+		coin.home_pos = cpos
+		coin.pos = cpos
+		coin.active = true
+		coin.respawn_timer = 0.0
+		gold_coins.append(coin)
+
 
 func reset() -> void:
 	confetti_patches.clear()
@@ -85,6 +118,8 @@ func reset() -> void:
 	rng.seed = _seed_value
 	for pad: ItemPadState in item_pads:
 		pad.reset()
+	for coin: GoldCoinState in gold_coins:
+		coin.reset()
 
 
 ## Authoritative rank-weighted item probability table from docs/GAME_DESIGN.md:
@@ -287,6 +322,60 @@ func step(
 						"vfx": "star_pickup",
 						"extra": {"powerup": int(kart.held_powerup), "pad_id": pad.pad_id},
 					})
+					break
+
+	# 3b. Gold Coin pickups -> progressive wheel growth & Big Wheels / Mega Wheels upgrades!
+	# Only human/remote players collect gold coins so AI rivals never steal Kit's coins.
+	if coins_enabled and not gold_coins.is_empty():
+		for coin: GoldCoinState in gold_coins:
+			if not coin.active:
+				coin.respawn_timer -= dt
+				if coin.respawn_timer <= 0.0:
+					coin.reset()
+				continue
+			# Gentle magnet pull toward nearby human karts
+			var coin_pulled: bool = false
+			for kart: KartPhysics.KartState in karts:
+				if SimConstants.is_player_controlled(kart.control_type) and kart.magnet_timer > 0.0:
+					var cd: float = coin.pos.distance_to(kart.pos)
+					if cd <= SimConstants.MAGNET_PULL_RADIUS and cd > 0.05:
+						coin.pos += ((kart.pos - coin.pos) / cd) * minf(SimConstants.MAGNET_STAR_PULL_SPEED * dt, cd)
+						coin_pulled = true
+						break
+			if not coin_pulled and coin.pos.distance_squared_to(coin.home_pos) > 0.0001:
+				coin.pos = coin.pos.move_toward(coin.home_pos, 4.0 * dt)
+
+		for kart: KartPhysics.KartState in karts:
+			if not SimConstants.is_player_controlled(kart.control_type):
+				continue
+			for coin: GoldCoinState in gold_coins:
+				if not coin.active:
+					continue
+				if kart.pos.distance_to(coin.pos) <= SimConstants.COIN_PICKUP_RADIUS:
+					var prev_tier: int = kart.get_big_wheels_tier()
+					kart.coins += 1
+					kart.recompute_wheel_scale()
+					var new_tier: int = kart.get_big_wheels_tier()
+					coin.active = false
+					coin.respawn_timer = SimConstants.COIN_RESPAWN_TIME
+					coin.pos = coin.home_pos
+					events.append({
+						"tick": sim_tick,
+						"kind": "star_collect",
+						"kart_id": kart.kart_id,
+						"pos": coin.home_pos,
+						"vfx": "coin_pickup",
+						"extra": {"coin_id": coin.coin_id, "coins": kart.coins, "wheel_scale": kart.wheel_scale},
+					})
+					if new_tier > prev_tier:
+						events.append({
+							"tick": sim_tick,
+							"kind": "lesson_complete" if new_tier >= 2 else "lap_fanfare",
+							"kart_id": kart.kart_id,
+							"pos": kart.pos,
+							"vfx": "big_wheels_unlock",
+							"extra": {"tier": new_tier, "coins": kart.coins, "wheel_scale": kart.wheel_scale},
+						})
 					break
 
 	# 4. Boost chevron pads (+25% speed for 1.0 s)

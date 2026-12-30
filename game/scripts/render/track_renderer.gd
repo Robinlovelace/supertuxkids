@@ -40,6 +40,9 @@ var _boost_pad_nodes: Array[Node3D] = []
 var _item_pad_root: Node3D = null
 var _item_pad_nodes: Array[Dictionary] = []
 
+var _coins_root: Node3D = null
+var _coin_nodes: Array[Dictionary] = []
+
 var _cones_root: Node3D = null
 var _cone_nodes: Array[Node3D] = []
 var _cone_scale: float = 1.0
@@ -97,6 +100,8 @@ func clear_track() -> void:
 	_boost_pad_nodes.clear()
 	_item_pad_root = null
 	_item_pad_nodes.clear()
+	_coins_root = null
+	_coin_nodes.clear()
 	_cones_root = null
 	_cone_nodes.clear()
 	_confetti_root = null
@@ -138,6 +143,10 @@ func build_track(track: TrackData, p_fast_mode: bool = false) -> void:
 	_item_pad_root = Node3D.new()
 	_item_pad_root.name = "ItemPads"
 	_world_root.add_child(_item_pad_root)
+
+	_coins_root = Node3D.new()
+	_coins_root.name = "GoldCoins"
+	_world_root.add_child(_coins_root)
 
 	_cones_root = Node3D.new()
 	_cones_root.name = "Cones"
@@ -225,8 +234,9 @@ func sync_world(world: RaceWorld, lesson_markers: Array = [], time_s: float = 0.
 				cmat.emission = col
 				cmat.emission_energy_multiplier = lerpf(1.1, 2.8, boost_glow)
 
-	# 4. Sync spinning golden gift stars over ItemPadState pads
+	# 4. Sync spinning golden gift stars over ItemPadState pads & spinning Gold Coins
 	_sync_item_pads(world, time_s)
+	_sync_gold_coins(world, time_s)
 
 	# 5. Sync knockable orange-and-white safety cones
 	_sync_cones(world.cones, time_s)
@@ -2107,6 +2117,109 @@ func _create_item_pad_visual(parent: Node3D) -> Dictionary:
 	return {"root": root, "star": star, "ring": ring, "ring_mat": ring_mat}
 
 
+func _sync_gold_coins(world: RaceWorld, time_s: float) -> void:
+	if _coins_root == null or world.powerups == null:
+		return
+	var coins: Array[PowerupSystem.GoldCoinState] = world.powerups.gold_coins
+	var show_coins: bool = world.powerups.coins_enabled
+
+	while _coin_nodes.size() < coins.size():
+		_coin_nodes.append(_create_gold_coin_visual(_coins_root))
+
+	for i: int in range(_coin_nodes.size()):
+		var entry: Dictionary = _coin_nodes[i]
+		var root: Node3D = entry["root"] as Node3D
+		if i >= coins.size() or not show_coins:
+			root.visible = false
+			continue
+
+		var coin: PowerupSystem.GoldCoinState = coins[i]
+		var coin_pivot: Node3D = entry["coin_pivot"] as Node3D
+		var glow_ring: MeshInstance3D = entry["glow_ring"] as MeshInstance3D
+
+		if coin.active:
+			root.visible = true
+			var bob_y: float = 0.68 + 0.14 * sin(time_s * 4.4 + float(coin.coin_id) * 0.85)
+			coin_pivot.position = SimConstants.sim_to_world(coin.pos, bob_y)
+			coin_pivot.rotation = Vector3(0.0, time_s * 3.4 + float(coin.coin_id) * 0.6, 0.0)
+			coin_pivot.scale = Vector3.ONE * (1.0 + 0.06 * sin(time_s * 6.0 + float(coin.coin_id)))
+			glow_ring.visible = true
+			glow_ring.position = SimConstants.sim_to_world(coin.home_pos, 0.036)
+		elif coin.respawn_timer < 0.50:
+			root.visible = true
+			var grow: float = clampf(1.0 - coin.respawn_timer / 0.50, 0.08, 1.0)
+			coin_pivot.position = SimConstants.sim_to_world(coin.home_pos, 0.35 + 0.33 * grow)
+			coin_pivot.rotation = Vector3(0.0, time_s * 6.0, 0.0)
+			coin_pivot.scale = Vector3.ONE * grow
+			glow_ring.visible = false
+		else:
+			root.visible = false
+
+
+func _create_gold_coin_visual(parent: Node3D) -> Dictionary:
+	var root := Node3D.new()
+	parent.add_child(root)
+
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.albedo_color = Color(1.0, 0.88, 0.18, 0.42)
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var glow_ring := MeshInstance3D.new()
+	glow_ring.mesh = _make_annulus_mesh(0.32, 0.52, 16)
+	glow_ring.material_override = ring_mat
+	glow_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(glow_ring)
+
+	var coin_pivot := Node3D.new()
+	root.add_child(coin_pivot)
+
+	var gold_mat := StandardMaterial3D.new()
+	gold_mat.albedo_color = Color(1.0, 0.84, 0.10)
+	gold_mat.emission_enabled = true
+	gold_mat.emission = Color(1.0, 0.72, 0.04)
+	gold_mat.emission_energy_multiplier = 1.15
+	gold_mat.metallic = 0.55
+	gold_mat.roughness = 0.18
+
+	var inner_mat := StandardMaterial3D.new()
+	inner_mat.albedo_color = Color(1.0, 0.94, 0.44)
+	inner_mat.emission_enabled = true
+	inner_mat.emission = Color(1.0, 0.88, 0.28)
+	inner_mat.emission_energy_multiplier = 1.35
+	inner_mat.metallic = 0.40
+	inner_mat.roughness = 0.20
+
+	# Chunky upright spinning gold coin disc (cylinder rotated onto its edge)
+	var disc_m := CylinderMesh.new()
+	disc_m.top_radius = 0.44
+	disc_m.bottom_radius = 0.44
+	disc_m.height = 0.13
+	disc_m.radial_segments = 18
+	var disc := MeshInstance3D.new()
+	disc.mesh = disc_m
+	disc.material_override = gold_mat
+	disc.rotation_degrees.x = 90.0
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	coin_pivot.add_child(disc)
+
+	# Raised bright inner shine emblem on both faces of the coin
+	var emb_m := CylinderMesh.new()
+	emb_m.top_radius = 0.26
+	emb_m.bottom_radius = 0.26
+	emb_m.height = 0.155
+	emb_m.radial_segments = 14
+	var emb := MeshInstance3D.new()
+	emb.mesh = emb_m
+	emb.material_override = inner_mat
+	emb.rotation_degrees.x = 90.0
+	emb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	coin_pivot.add_child(emb)
+
+	return {"root": root, "coin_pivot": coin_pivot, "glow_ring": glow_ring}
+
+
 func _ensure_cone_pool(needed: int) -> void:
 	if _cones_root == null:
 		return
@@ -2282,6 +2395,7 @@ func _sync_lesson_markers(lesson_markers: Array, time_s: float) -> void:
 		var is_active: bool = bool(m.get("active", true))
 		var is_done: bool = bool(m.get("done", false))
 		var hold_prog: float = clampf(float(m.get("hold_progress", 0.0)), 0.0, 1.0)
+		var label_str: String = String(m.get("label", ""))
 
 		var idx: int = int(used_counts[mtype])
 		used_counts[mtype] = idx + 1
@@ -2289,7 +2403,7 @@ func _sync_lesson_markers(lesson_markers: Array, time_s: float) -> void:
 
 		match mtype:
 			"stop_pad":
-				_update_stop_pad_marker(entry, pos_2d, radius_val, is_active, is_done, hold_prog, time_s)
+				_update_stop_pad_marker(entry, pos_2d, radius_val, is_active, is_done, hold_prog, label_str, time_s)
 			"star":
 				_update_star_marker(entry, pos_2d, radius_val, is_active, is_done, time_s, idx)
 			"gate":
@@ -2329,6 +2443,9 @@ func _create_stop_pad_marker() -> Dictionary:
 	var root := Node3D.new()
 	_markers_root.add_child(root)
 
+	var ground_holder := Node3D.new()
+	root.add_child(ground_holder)
+
 	var disc_mat := StandardMaterial3D.new()
 	disc_mat.albedo_color = Color(0.16, 0.90, 0.42, 0.36)
 	disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -2339,7 +2456,21 @@ func _create_stop_pad_marker() -> Dictionary:
 	disc.mesh = _make_disc_mesh(1.0, 28)
 	disc.material_override = disc_mat
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(disc)
+	ground_holder.add_child(disc)
+
+	var fill_mat := StandardMaterial3D.new()
+	fill_mat.albedo_color = Color(0.42, 1.0, 0.46, 0.65)
+	fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fill_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var fill_disc := MeshInstance3D.new()
+	fill_disc.mesh = _make_disc_mesh(1.0, 28)
+	fill_disc.material_override = fill_mat
+	fill_disc.position.y = 0.004
+	fill_disc.visible = false
+	fill_disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ground_holder.add_child(fill_disc)
 
 	var ring_mat := StandardMaterial3D.new()
 	ring_mat.albedo_color = Color(0.24, 1.0, 0.50, 0.94)
@@ -2352,16 +2483,87 @@ func _create_stop_pad_marker() -> Dictionary:
 	ring.material_override = ring_mat
 	ring.position.y = 0.006
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(ring)
+	ground_holder.add_child(ring)
 
 	var pulse_ring := MeshInstance3D.new()
 	pulse_ring.mesh = _make_annulus_mesh(0.45, 0.58, 24)
 	pulse_ring.material_override = ring_mat
 	pulse_ring.position.y = 0.010
 	pulse_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(pulse_ring)
+	ground_holder.add_child(pulse_ring)
 
-	return {"root": root, "disc_mat": disc_mat, "ring_mat": ring_mat, "pulse_ring": pulse_ring}
+	# Floating bouncing 3D downward arrow beacon above active stop pad
+	var beacon := Node3D.new()
+	root.add_child(beacon)
+
+	var arrow_mat := StandardMaterial3D.new()
+	arrow_mat.albedo_color = Color(1.0, 0.74, 0.14)
+	arrow_mat.emission_enabled = true
+	arrow_mat.emission = Color(1.0, 0.62, 0.08)
+	arrow_mat.emission_energy_multiplier = 1.9
+	arrow_mat.roughness = 0.25
+
+	var cone_m := CylinderMesh.new()
+	cone_m.top_radius = 0.62
+	cone_m.bottom_radius = 0.02
+	cone_m.height = 0.95
+	cone_m.radial_segments = 16
+	var arrow_tip := MeshInstance3D.new()
+	arrow_tip.mesh = cone_m
+	arrow_tip.material_override = arrow_mat
+	arrow_tip.position.y = 0.48
+	arrow_tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beacon.add_child(arrow_tip)
+
+	var shaft_m := CylinderMesh.new()
+	shaft_m.top_radius = 0.24
+	shaft_m.bottom_radius = 0.24
+	shaft_m.height = 0.85
+	shaft_m.radial_segments = 12
+	var arrow_shaft := MeshInstance3D.new()
+	arrow_shaft.mesh = shaft_m
+	arrow_shaft.material_override = arrow_mat
+	arrow_shaft.position.y = 1.32
+	arrow_shaft.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	beacon.add_child(arrow_shaft)
+
+	var sign_lbl := Label3D.new()
+	sign_lbl.text = "STOP HERE!"
+	sign_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign_lbl.no_depth_test = true
+	sign_lbl.font_size = 92
+	sign_lbl.outline_size = 22
+	sign_lbl.pixel_size = 0.0085
+	sign_lbl.modulate = Color(1.0, 0.96, 0.35)
+	sign_lbl.outline_modulate = Color(0.08, 0.12, 0.18)
+	sign_lbl.position = Vector3(0.0, 2.35, 0.0)
+	beacon.add_child(sign_lbl)
+
+	var num_lbl := Label3D.new()
+	num_lbl.text = ""
+	num_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	num_lbl.no_depth_test = true
+	num_lbl.font_size = 64
+	num_lbl.outline_size = 16
+	num_lbl.pixel_size = 0.007
+	num_lbl.modulate = Color(0.75, 0.95, 0.88, 0.78)
+	num_lbl.outline_modulate = Color(0.06, 0.10, 0.16, 0.75)
+	num_lbl.position = Vector3(0.0, 0.85, 0.0)
+	root.add_child(num_lbl)
+
+	return {
+		"root": root,
+		"ground_holder": ground_holder,
+		"disc_mat": disc_mat,
+		"fill_disc": fill_disc,
+		"fill_mat": fill_mat,
+		"ring_mat": ring_mat,
+		"pulse_ring": pulse_ring,
+		"beacon": beacon,
+		"arrow_mat": arrow_mat,
+		"sign_lbl": sign_lbl,
+		"num_lbl": num_lbl,
+	}
 
 
 func _update_stop_pad_marker(
@@ -2371,33 +2573,72 @@ func _update_stop_pad_marker(
 	is_active: bool,
 	is_done: bool,
 	hold_progress: float,
+	label_str: String,
 	time_s: float
 ) -> void:
 	var root: Node3D = entry["root"] as Node3D
+	var ground_holder: Node3D = entry["ground_holder"] as Node3D
 	var disc_mat: StandardMaterial3D = entry["disc_mat"] as StandardMaterial3D
+	var fill_disc: MeshInstance3D = entry["fill_disc"] as MeshInstance3D
+	var fill_mat: StandardMaterial3D = entry["fill_mat"] as StandardMaterial3D
 	var ring_mat: StandardMaterial3D = entry["ring_mat"] as StandardMaterial3D
 	var pulse_ring: MeshInstance3D = entry["pulse_ring"] as MeshInstance3D
+	var beacon: Node3D = entry["beacon"] as Node3D
+	var arrow_mat: StandardMaterial3D = entry["arrow_mat"] as StandardMaterial3D
+	var sign_lbl: Label3D = entry["sign_lbl"] as Label3D
+	var num_lbl: Label3D = entry["num_lbl"] as Label3D
 
 	root.visible = true
 	root.position = SimConstants.sim_to_world(pos_2d, 0.046)
-	root.scale = Vector3(radius_val, 1.0, radius_val)
+	ground_holder.scale = Vector3(radius_val, 1.0, radius_val)
 
 	if is_done:
-		disc_mat.albedo_color = Color(0.16, 0.85, 0.45, 0.18)
-		ring_mat.albedo_color = Color(0.24, 0.92, 0.52, 0.45)
+		disc_mat.albedo_color = Color(0.16, 0.85, 0.45, 0.16)
+		ring_mat.albedo_color = Color(0.24, 0.92, 0.52, 0.40)
 		pulse_ring.visible = false
+		fill_disc.visible = false
+		beacon.visible = false
+		num_lbl.visible = true
+		num_lbl.text = "OK!"
+		num_lbl.modulate = Color(0.42, 1.0, 0.62, 0.85)
 	elif is_active:
-		var pulse: float = 0.5 + 0.5 * sin(time_s * 5.2)
+		var pulse: float = 0.5 + 0.5 * sin(time_s * 5.8)
 		var fill_boost: float = hold_progress * 0.36
-		disc_mat.albedo_color = Color(0.18, 0.96, 0.44, lerpf(0.28, 0.48, pulse) + fill_boost)
-		ring_mat.albedo_color = Color(0.35, 1.0, 0.56, 0.96)
+		disc_mat.albedo_color = Color(0.16, 0.96, 0.44, lerpf(0.30, 0.52, pulse) + fill_boost)
+		ring_mat.albedo_color = Color(0.35, 1.0, 0.56, 0.98)
 		pulse_ring.visible = true
-		var p_sc: float = lerpf(0.60, 1.12, hold_progress if hold_progress > 0.01 else fposmod(time_s * 1.1, 1.0))
+		var p_sc: float = lerpf(0.58, 1.14, hold_progress if hold_progress > 0.01 else fposmod(time_s * 1.15, 1.0))
 		pulse_ring.scale = Vector3(p_sc, 1.0, p_sc)
+
+		fill_disc.visible = hold_progress > 0.01
+		if fill_disc.visible:
+			var f_sc: float = clampf(hold_progress, 0.05, 1.0)
+			fill_disc.scale = Vector3(f_sc, 1.0, f_sc)
+			fill_mat.albedo_color = Color(0.35, 1.0, 0.52, 0.55 + 0.30 * hold_progress)
+
+		beacon.visible = true
+		var bob: float = 0.35 * sin(time_s * 5.5)
+		beacon.position = Vector3(0.0, 1.15 + bob, 0.0)
+		if hold_progress > 0.02:
+			arrow_mat.albedo_color = Color(0.24, 1.0, 0.48)
+			arrow_mat.emission = Color(0.18, 0.95, 0.42)
+			sign_lbl.text = "HOLD! %d%%" % int(round(hold_progress * 100.0))
+			sign_lbl.modulate = Color(0.45, 1.0, 0.58)
+		else:
+			arrow_mat.albedo_color = Color(1.0, 0.72, 0.14)
+			arrow_mat.emission = Color(1.0, 0.56, 0.08)
+			sign_lbl.text = "%s!" % (label_str if not label_str.is_empty() else "STOP")
+			sign_lbl.modulate = Color(1.0, 0.92, 0.28)
+		num_lbl.visible = false
 	else:
-		disc_mat.albedo_color = Color(0.24, 0.78, 0.66, 0.14)
-		ring_mat.albedo_color = Color(0.45, 0.88, 0.76, 0.40)
+		disc_mat.albedo_color = Color(0.24, 0.78, 0.66, 0.12)
+		ring_mat.albedo_color = Color(0.45, 0.88, 0.76, 0.34)
 		pulse_ring.visible = false
+		fill_disc.visible = false
+		beacon.visible = false
+		num_lbl.visible = not label_str.is_empty()
+		num_lbl.text = label_str
+		num_lbl.modulate = Color(0.75, 0.95, 0.88, 0.62)
 
 
 func _create_star_marker() -> Dictionary:
@@ -2651,6 +2892,19 @@ func _create_garage_marker() -> Dictionary:
 		root.add_child(omi)
 		orbs.append(omi)
 
+	var park_lbl := Label3D.new()
+	park_lbl.text = "PARK HERE!"
+	park_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	park_lbl.no_depth_test = true
+	park_lbl.font_size = 86
+	park_lbl.outline_size = 20
+	park_lbl.pixel_size = 0.0082
+	park_lbl.modulate = Color(0.42, 0.94, 1.0)
+	park_lbl.outline_modulate = Color(0.06, 0.10, 0.18)
+	park_lbl.position = Vector3(0.0, 2.25, 0.0)
+	park_lbl.visible = false
+	root.add_child(park_lbl)
+
 	return {
 		"root": root,
 		"fill": fill,
@@ -2658,6 +2912,7 @@ func _create_garage_marker() -> Dictionary:
 		"orbs": orbs,
 		"line_mat": line_mat,
 		"fill_mat": fill_mat,
+		"park_lbl": park_lbl,
 	}
 
 
@@ -2698,6 +2953,18 @@ func _update_garage_marker(
 	(bars[2] as MeshInstance3D).scale = Vector3(border_t, 1.0, depth_val + border_t)
 	(bars[3] as MeshInstance3D).position = Vector3(hw, 0.052, 0.0)
 	(bars[3] as MeshInstance3D).scale = Vector3(border_t, 1.0, depth_val + border_t)
+
+	var park_lbl: Label3D = entry.get("park_lbl", null) as Label3D
+	if park_lbl != null:
+		park_lbl.visible = is_active and not is_done
+		if park_lbl.visible:
+			park_lbl.position.y = 2.15 + 0.30 * sin(time_s * 5.2)
+			if hold_progress > 0.02:
+				park_lbl.text = "HOLD! %d%%" % int(round(hold_progress * 100.0))
+				park_lbl.modulate = Color(0.45, 1.0, 0.58)
+			else:
+				park_lbl.text = "PARK HERE!"
+				park_lbl.modulate = Color(0.42, 0.94, 1.0)
 
 	var corners: Array[Vector3] = [
 		Vector3(-hw, 0.52, -hd),

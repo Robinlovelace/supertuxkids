@@ -256,7 +256,7 @@ func _update_stir_circles(dt: float) -> void:
 			if _stir_full_hold >= stir_auto_hold_duration:
 				_enter_step(Step.ASSIGN_THROTTLE)
 	else:
-		status_text = "Stir both sticks in big circles to reach every corner (%d%%)" % int(round(progress * 100.0))
+		status_text = "Sweep full range on sticks (or wheel L/R + trigger pull & push forward) (%d%%)" % int(round(progress * 100.0))
 
 
 func _find_dominant_assign_axis(exclude_axis: int, allow_ratchet_pole_nudge: bool) -> Dictionary:
@@ -348,7 +348,7 @@ func _update_assign_throttle(dt: float) -> void:
 		_candidate_sign = 0.0
 		_assign_hold = 0.0
 		progress = 0.0
-		status_text = "Push your THROTTLE stick UP (forward) and hold briefly."
+		status_text = "Move THROTTLE to FORWARD (push stick UP or pull trigger) and hold briefly."
 
 
 func _update_assign_steer(dt: float) -> void:
@@ -390,15 +390,47 @@ func _update_test_drive() -> void:
 	var s_idx: int = built_profile.steer_axis.axis_index
 	preview_raw_throttle = active_axes[t_idx] if (t_idx >= 0 and t_idx < active_axes.size()) else 0.0
 	preview_raw_steer = active_axes[s_idx] if (s_idx >= 0 and s_idx < active_axes.size()) else 0.0
+	# Expand measured bounds if the user pushes further during Test Drive (e.g. reverse on pistol trigger)
+	if t_idx >= 0 and t_idx < axis_count:
+		axis_min[t_idx] = minf(axis_min[t_idx], preview_raw_throttle)
+		axis_max[t_idx] = maxf(axis_max[t_idx], preview_raw_throttle)
+		built_profile.throttle_axis.min_val = minf(built_profile.throttle_axis.min_val, preview_raw_throttle)
+		built_profile.throttle_axis.max_val = maxf(built_profile.throttle_axis.max_val, preview_raw_throttle)
+	if s_idx >= 0 and s_idx < axis_count:
+		axis_min[s_idx] = minf(axis_min[s_idx], preview_raw_steer)
+		axis_max[s_idx] = maxf(axis_max[s_idx], preview_raw_steer)
+		built_profile.steer_axis.min_val = minf(built_profile.steer_axis.min_val, preview_raw_steer)
+		built_profile.steer_axis.max_val = maxf(built_profile.steer_axis.max_val, preview_raw_steer)
 	preview_throttle = T12.condition_profile_throttle(preview_raw_throttle, built_profile, false, 1.0)
 	preview_steer = T12.condition_profile_steer(preview_raw_steer, built_profile, 1.0)
 	progress = 1.0
-	var mode_tag: String = "Ratcheted" if built_profile.ratcheted_throttle else "Spring-centred"
-	status_text = "Test drive! Throttle (%s): %+d%%  |  Steer: %+d%%" % [
+	var mode_tag: String = "Ratcheted" if built_profile.ratcheted_throttle else "Spring Fwd/Rev"
+	status_text = "Test drive! Try Forward, Reverse & Steer  |  Throttle (%s): %+d%%  |  Steer: %+d%%" % [
 		mode_tag,
 		int(round(preview_throttle * 100.0)),
 		int(round(preview_steer * 100.0)),
 	]
+
+
+func toggle_throttle_inverted() -> void:
+	detected_throttle_inverted = not detected_throttle_inverted
+	if built_profile != null:
+		built_profile.throttle_axis.inverted = detected_throttle_inverted
+		_update_test_drive()
+
+
+func toggle_steer_inverted() -> void:
+	detected_steer_inverted = not detected_steer_inverted
+	if built_profile != null:
+		built_profile.steer_axis.inverted = detected_steer_inverted
+		_update_test_drive()
+
+
+func toggle_ratcheted_throttle() -> void:
+	detected_ratcheted_throttle = not detected_ratcheted_throttle
+	if built_profile != null:
+		built_profile = apply_to_profile()
+		_update_test_drive()
 
 
 func _expand_bounds_from_active() -> void:
@@ -410,12 +442,19 @@ func _expand_bounds_from_active() -> void:
 func _classify_throttle_ratcheted(axis_idx: int, inverted: bool) -> bool:
 	if axis_idx < 0 or axis_idx >= axis_count:
 		return false
+	var rest_val: float = rest_values[axis_idx]
+	# A genuine ratcheted Mode 2 throttle rests physically at a pole (-1 or +1),
+	# never near neutral centre (0.0). A spring-centred pistol-grip trigger (e.g.
+	# RadioMaster MT12) or gamepad stick whose reverse half was not swept in Step 2
+	# rests near 0.0 and MUST NOT be misclassified as ratcheted (which clamps reverse to 0).
+	if absf(rest_val) < RATCHET_RAW_REST_THRESHOLD:
+		return false
 	var lo: float = axis_min[axis_idx]
 	var hi: float = axis_max[axis_idx]
 	var span: float = hi - lo
 	if span < 0.25:
-		return absf(rest_values[axis_idx]) >= RATCHET_RAW_REST_THRESHOLD
-	var rest_frac: float = clampf((rest_values[axis_idx] - lo) / span, 0.0, 1.0)
+		return true
+	var rest_frac: float = clampf((rest_val - lo) / span, 0.0, 1.0)
 	if inverted:
 		# Inverted axis: physical bottom stop sits near hi (rest_frac near 1.0)
 		return rest_frac >= (1.0 - RATCHET_REST_FRACTION)
@@ -488,13 +527,23 @@ func apply_to_profile(target_profile: T12.T12Profile = null) -> T12.T12Profile:
 		var t_idx: int = detected_throttle_axis
 		var t_lo: float = axis_min[t_idx]
 		var t_hi: float = axis_max[t_idx]
+		var t_center: float = clampf(rest_values[t_idx], -1.0, 1.0)
 		if (t_hi - t_lo) < 0.2:
 			t_lo = -1.0
 			t_hi = 1.0
+		if not detected_ratcheted_throttle:
+			# Ensure both forward and reverse halves of a spring-centred throttle have
+			# a smooth calibration span even if only one direction was swept in Step 2.
+			var pos_span: float = t_hi - t_center
+			var neg_span: float = t_center - t_lo
+			if neg_span < 0.30:
+				t_lo = clampf(t_center - maxf(pos_span, 0.95), -1.0, t_center - 0.50)
+			if pos_span < 0.30:
+				t_hi = clampf(t_center + maxf(neg_span, 0.95), t_center + 0.50, 1.0)
 		profile.throttle_axis.axis_index = t_idx
 		profile.throttle_axis.min_val = t_lo
 		profile.throttle_axis.max_val = t_hi
-		profile.throttle_axis.center_val = clampf(rest_values[t_idx], t_lo, t_hi)
+		profile.throttle_axis.center_val = clampf(t_center, t_lo, t_hi)
 		profile.throttle_axis.inverted = detected_throttle_inverted
 		profile.ratcheted_throttle = detected_ratcheted_throttle
 
@@ -502,13 +551,20 @@ func apply_to_profile(target_profile: T12.T12Profile = null) -> T12.T12Profile:
 		var s_idx: int = detected_steer_axis
 		var s_lo: float = axis_min[s_idx]
 		var s_hi: float = axis_max[s_idx]
+		var s_center: float = clampf(rest_values[s_idx], -1.0, 1.0)
 		if (s_hi - s_lo) < 0.2:
 			s_lo = -1.0
 			s_hi = 1.0
+		var s_pos_span: float = s_hi - s_center
+		var s_neg_span: float = s_center - s_lo
+		if s_neg_span < 0.30:
+			s_lo = clampf(s_center - maxf(s_pos_span, 0.95), -1.0, s_center - 0.50)
+		if s_pos_span < 0.30:
+			s_hi = clampf(s_center + maxf(s_neg_span, 0.95), s_center + 0.50, 1.0)
 		profile.steer_axis.axis_index = s_idx
 		profile.steer_axis.min_val = s_lo
 		profile.steer_axis.max_val = s_hi
-		profile.steer_axis.center_val = clampf(rest_values[s_idx], s_lo, s_hi)
+		profile.steer_axis.center_val = clampf(s_center, s_lo, s_hi)
 		profile.steer_axis.inverted = detected_steer_inverted
 
 	# Guard against throttle/steer colliding when partially skipped after throttle assignment
@@ -595,17 +651,17 @@ func _enter_step(next_step: Step) -> void:
 func _refresh_step_copy() -> void:
 	match step:
 		Step.HANDS_OFF:
-			title_text = "Step 1 of 4: Hands Off Sticks"
-			status_text = "Let go of both sticks so we can measure resting centre."
+			title_text = "Step 1 of 4: Hands Off Controls"
+			status_text = "Let go of sticks, wheel & trigger so we can measure resting centre."
 		Step.STIR_CIRCLES:
-			title_text = "Step 2 of 4: Stir Big Circles"
-			status_text = "Move both sticks in big circles around the edges."
+			title_text = "Step 2 of 4: Full Range Sweep"
+			status_text = "Move sticks in big circles (or full wheel L/R and trigger pull + push forward)."
 		Step.ASSIGN_THROTTLE:
-			title_text = "Step 3 of 4: Push Throttle UP"
-			status_text = "Push your THROTTLE stick UP (forward) and hold briefly."
+			title_text = "Step 3 of 4: Throttle FORWARD"
+			status_text = "Move THROTTLE to FORWARD (push stick UP or pull trigger) and hold briefly."
 		Step.ASSIGN_STEER:
-			title_text = "Step 3b of 4: Push Steer RIGHT"
-			status_text = "Now push your STEERING stick RIGHT (Orange) and hold briefly."
+			title_text = "Step 3b of 4: Steer RIGHT"
+			status_text = "Now push your STEERING stick or turn wheel RIGHT (Orange) and hold briefly."
 		Step.TEST_DRIVE:
 			title_text = "Step 4 of 4: Test Drive"
-			status_text = "Try both sticks! Check the preview before saving."
+			status_text = "Test Forward, Reverse, and Steer! Flip or switch mode below if needed, then Save."

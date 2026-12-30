@@ -55,6 +55,17 @@ const RC_TX_KEYWORDS: Array[String] = [
 	"t-pro",
 ]
 
+const SURFACE_RC_KEYWORDS: Array[String] = [
+	"mt12",
+	"surface",
+	"noble",
+	"nb4",
+	"gt5",
+	"gt3",
+	"rc4gs",
+	"rc6gs",
+]
+
 
 class ControlFrame:
 	extends RefCounted
@@ -300,15 +311,25 @@ class T12Profile:
 		p.profile_key = build_profile_key(p_device_name, p_device_guid)
 		match p_preset:
 			Preset.T12_TWIN_STICK:
-				# EdgeTX / OpenTX AETR default:
-				# Ch1 Aileron (axis 0) = Steer, Ch3 Throttle (axis 2) = Throttle
-				# Ch5 (axis 4) = 3-pos Speed Governor, Ch6 (axis 5) / btn 0 = Power-up
-				p.throttle_axis = AxisCalibration.new(2, false, DEFAULT_DEADZONE, DEFAULT_EXPO, 1.0)
-				p.steer_axis = AxisCalibration.new(0, false, DEFAULT_DEADZONE, DEFAULT_EXPO, 1.0)
-				p.alt_steer_axis_index = -1
-				p.ratcheted_throttle = false
-				p.reverse_axis_index = 6
-				p.reverse_button = 3
+				if T12Input.is_surface_rc_transmitter_name(p_device_name):
+					# Surface pistol-grip EdgeTX/RC default (e.g. RadioMaster MT12):
+					# Ch1 (axis 0) = Steering wheel, Ch2 (axis 1) = Spring-centred trigger (pull=fwd, push=rev)
+					p.throttle_axis = AxisCalibration.new(1, false, DEFAULT_DEADZONE, DEFAULT_EXPO, 1.0)
+					p.steer_axis = AxisCalibration.new(0, false, DEFAULT_DEADZONE, DEFAULT_EXPO, 1.0)
+					p.alt_steer_axis_index = -1
+					p.ratcheted_throttle = false
+					p.reverse_axis_index = -1
+					p.reverse_button = -1
+				else:
+					# EdgeTX / OpenTX AETR twin-stick default:
+					# Ch1 Aileron (axis 0) = Steer, Ch3 Throttle (axis 2) = Throttle
+					# Ch5 (axis 4) = 3-pos Speed Governor, Ch6 (axis 5) / btn 0 = Power-up
+					p.throttle_axis = AxisCalibration.new(2, false, DEFAULT_DEADZONE, DEFAULT_EXPO, 1.0)
+					p.steer_axis = AxisCalibration.new(0, false, DEFAULT_DEADZONE, DEFAULT_EXPO, 1.0)
+					p.alt_steer_axis_index = -1
+					p.ratcheted_throttle = false
+					p.reverse_axis_index = 6
+					p.reverse_button = 3
 				p.aux_governor_axis = 4
 				p.aux_governor_positions = 3
 				p.aux_powerup_axis = 5
@@ -623,6 +644,14 @@ static func decode_aux_governor(axis_val: float, positions: int = 3) -> int:
 static func is_rc_transmitter_name(device_name: String) -> bool:
 	var lower: String = device_name.to_lower()
 	for kw: String in RC_TX_KEYWORDS:
+		if lower.contains(kw):
+			return true
+	return false
+
+
+static func is_surface_rc_transmitter_name(device_name: String) -> bool:
+	var lower: String = device_name.to_lower()
+	for kw: String in SURFACE_RC_KEYWORDS:
 		if lower.contains(kw):
 			return true
 	return false

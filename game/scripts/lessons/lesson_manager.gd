@@ -19,23 +19,23 @@ const MAX_TOTAL_STARS: int = 18
 const DEFAULT_PROGRESS_PATH: String = "user://progress.json"
 const PROGRESS_VERSION: int = 1
 
-# Lesson 1 tuning
-const L1_STOP_SPEED_MAX: float = 0.4
-const L1_HOLD_DURATION_SEC: float = 0.6
-const L1_PAD_RADIUS: float = 2.05
+# Lesson 1 tuning (forgiving for young beginners)
+const L1_STOP_SPEED_MAX: float = 0.65
+const L1_HOLD_DURATION_SEC: float = 0.45
+const L1_PAD_RADIUS: float = 2.55
 
 # Lesson 2 tuning
-const L2_STAR_PICKUP_RADIUS: float = 1.75
+const L2_STAR_PICKUP_RADIUS: float = 2.25
 
 # Lesson 3 tuning
-const L3_GATE_WIDTH: float = 3.4
+const L3_GATE_WIDTH: float = 4.2
 const L3_OFFLINE_LAT_THRESHOLD: float = 0.85
 const L3_OFFLINE_YAW_THRESHOLD: float = 0.26
 
 # Lesson 5 tuning
-const L5_SLALOM_GATE_WIDTH: float = 2.4
-const L5_GARAGE_SPEED_MAX: float = 0.35
-const L5_GARAGE_HOLD_SEC: float = 1.5
+const L5_SLALOM_GATE_WIDTH: float = 3.1
+const L5_GARAGE_SPEED_MAX: float = 0.65
+const L5_GARAGE_HOLD_SEC: float = 1.0
 
 
 class LessonHudState:
@@ -44,6 +44,10 @@ class LessonHudState:
 	var title: String = ""
 	var prompt_text: String = ""
 	var sub_prompt: String = ""
+	var callout_text: String = ""
+	var callout_sub: String = ""
+	var callout_color: String = ""
+	var callout_cue_id: String = ""
 	var step_progress: float = 0.0
 	var objectives_done: int = 0
 	var objectives_total: int = 1
@@ -71,6 +75,10 @@ class LessonHudState:
 		c.title = title
 		c.prompt_text = prompt_text
 		c.sub_prompt = sub_prompt
+		c.callout_text = callout_text
+		c.callout_sub = callout_sub
+		c.callout_color = callout_color
+		c.callout_cue_id = callout_cue_id
 		c.step_progress = step_progress
 		c.objectives_done = objectives_done
 		c.objectives_total = objectives_total
@@ -99,6 +107,10 @@ class LessonHudState:
 			"title": title,
 			"prompt_text": prompt_text,
 			"sub_prompt": sub_prompt,
+			"callout_text": callout_text,
+			"callout_sub": callout_sub,
+			"callout_color": callout_color,
+			"callout_cue_id": callout_cue_id,
 			"step_progress": step_progress,
 			"objectives_done": objectives_done,
 			"objectives_total": objectives_total,
@@ -138,6 +150,9 @@ var _prev_kart_pos: Vector2 = Vector2.ZERO
 var _stop_pads: Array[Dictionary] = []
 var _active_pad_idx: int = 0
 var _pad_hold_timer: float = 0.0
+var _l1_was_in_pad: bool = false
+var _l1_overshoot_timer: float = 0.0
+var _l1_pad_clear_timer: float = 0.0
 
 var _stars: Array[Dictionary] = []
 
@@ -346,6 +361,9 @@ func start_lesson(lesson_id: int, world: RaceWorld) -> LessonHudState:
 	_stop_pads.clear()
 	_active_pad_idx = 0
 	_pad_hold_timer = 0.0
+	_l1_was_in_pad = false
+	_l1_overshoot_timer = 0.0
+	_l1_pad_clear_timer = 0.0
 	_stars.clear()
 	_flip_pass = 0
 	_flip_gates.clear()
@@ -518,6 +536,10 @@ func _setup_lesson_1(world: RaceWorld) -> void:
 
 
 func _update_lesson_1(world: RaceWorld, pk: KartPhysics.KartState, dt: float) -> void:
+	if _l1_overshoot_timer > 0.0:
+		_l1_overshoot_timer = maxf(0.0, _l1_overshoot_timer - dt)
+	if _l1_pad_clear_timer > 0.0:
+		_l1_pad_clear_timer = maxf(0.0, _l1_pad_clear_timer - dt)
 	if _active_pad_idx >= _stop_pads.size():
 		return
 
@@ -526,19 +548,29 @@ func _update_lesson_1(world: RaceWorld, pk: KartPhysics.KartState, dt: float) ->
 	var pad_rad: float = float(pad["radius"])
 	var dist: float = pk.pos.distance_to(pad_pos)
 	var inside: bool = dist <= pad_rad
-	var slow_enough: bool = absf(pk.speed) < L1_STOP_SPEED_MAX and pk.velocity_2d().length() < (L1_STOP_SPEED_MAX + 0.08)
+	var slow_enough: bool = absf(pk.speed) < L1_STOP_SPEED_MAX and pk.velocity_2d().length() < (L1_STOP_SPEED_MAX + 0.12)
 
-	if inside and slow_enough:
-		_pad_hold_timer += dt
-		if _pad_hold_timer >= L1_HOLD_DURATION_SEC:
-			pad["done"] = true
-			_pad_hold_timer = 0.0
-			_active_pad_idx += 1
-			_emit_event("star_collect", pk.kart_id, pad_pos, "pad_claimed", {"pad_id": int(pad["id"])})
-			if _active_pad_idx >= _stop_pads.size():
-				_complete_lesson(world, pk)
+	if inside:
+		_l1_was_in_pad = true
+		_l1_overshoot_timer = 0.0
+		if slow_enough:
+			_pad_hold_timer += dt
+			if _pad_hold_timer >= L1_HOLD_DURATION_SEC:
+				pad["done"] = true
+				_pad_hold_timer = 0.0
+				_l1_was_in_pad = false
+				_l1_pad_clear_timer = 1.2
+				_active_pad_idx += 1
+				_emit_event("star_collect", pk.kart_id, pad_pos, "pad_claimed", {"pad_id": int(pad["id"])})
+				if _active_pad_idx >= _stop_pads.size():
+					_complete_lesson(world, pk)
+		else:
+			_pad_hold_timer = maxf(0.0, _pad_hold_timer - dt * 1.2)
 	else:
-		_pad_hold_timer = maxf(0.0, _pad_hold_timer - dt * 2.0)
+		if _l1_was_in_pad and absf(pk.speed) > 0.75:
+			_l1_overshoot_timer = 2.8
+		_l1_was_in_pad = false
+		_pad_hold_timer = maxf(0.0, _pad_hold_timer - dt * 1.2)
 
 
 # ==============================================================================
@@ -855,9 +887,9 @@ func _update_lesson_5(world: RaceWorld, pk: KartPhysics.KartState, dt: float) ->
 			_emit_event("star_collect", pk.kart_id, _garage_center, "garage_unlock", {})
 		return
 
-	# Phase 2: Park smoothly inside the painted blue Driveway Garage bay and hold for 1.5 s
-	var in_bay: bool = world.track.is_point_in_garage_bay(pk.pos, 0.15)
-	var slow_enough: bool = absf(pk.speed) < L5_GARAGE_SPEED_MAX and pk.velocity_2d().length() < (L5_GARAGE_SPEED_MAX + 0.08)
+	# Phase 2: Park smoothly inside the painted blue Driveway Garage bay and hold for 1.0 s
+	var in_bay: bool = world.track.is_point_in_garage_bay(pk.pos, 0.0)
+	var slow_enough: bool = absf(pk.speed) < L5_GARAGE_SPEED_MAX and pk.velocity_2d().length() < (L5_GARAGE_SPEED_MAX + 0.12)
 
 	if in_bay and slow_enough:
 		_garage_hold_timer += dt
@@ -883,12 +915,20 @@ func _setup_lesson_6(world: RaceWorld) -> void:
 	world.set_garage_bay_open(false)
 	world.powerups.enabled = true
 	world.powerups.boost_pads_enabled = true
+	world.powerups.coins_enabled = true
 	world.checkpoints_enabled = true
 	world.wrong_way_enabled = true
 	world.powerups.set_allowed_powerups([
 		SimConstants.PowerupType.TURBO_STAR,
 		SimConstants.PowerupType.BUBBLE_SHIELD,
 	])
+	# Keep Lesson 6 AI buddies cheerful and beatable for young kids
+	var penny_ai: AIDriver = world.get_ai_driver(1)
+	if penny_ai != null:
+		penny_ai.base_skill = 0.78
+	var wilber_ai: AIDriver = world.get_ai_driver(2)
+	if wilber_ai != null:
+		wilber_ai.base_skill = 0.74
 
 	hud_state.title = "Lesson 6: Backyard Fun Race"
 	hud_state.objectives_total = 3
@@ -958,9 +998,9 @@ func _calculate_stars(lid: int, pk: KartPhysics.KartState) -> int:
 				return 2
 			return 1
 		4:
-			if bumps <= 3:
+			if bumps <= 4:
 				return 3
-			if bumps <= 7:
+			if bumps <= 8:
 				return 2
 			return 1
 		5:
@@ -1009,6 +1049,10 @@ func _refresh_hud(world: RaceWorld, _dt: float) -> void:
 	hud_state.world_markers.clear()
 	hud_state.ghost_throttle = 0.0
 	hud_state.ghost_steer = 0.0
+	hud_state.callout_text = ""
+	hud_state.callout_sub = ""
+	hud_state.callout_color = ""
+	hud_state.callout_cue_id = ""
 
 	match active_lesson_id:
 		1:
@@ -1074,12 +1118,44 @@ func _refresh_hud_lesson_1(pk: KartPhysics.KartState) -> void:
 			if absf(pk.speed) < L1_STOP_SPEED_MAX:
 				hud_state.prompt_text = "Hold still inside the green pad!"
 				hud_state.sub_prompt = "Holding %.0f%%..." % (hold_frac * 100.0)
+				hud_state.callout_text = "HOLD STILL! %.0f%%" % (hold_frac * 100.0)
+				hud_state.callout_sub = "Awesome! Stay stopped in the green circle!"
+				hud_state.callout_color = "green"
+				hud_state.callout_cue_id = "hold_still"
 			else:
-				hud_state.prompt_text = "Ease off the throttle to stop inside the green pad!"
-				hud_state.sub_prompt = "Pad %d of %d" % [_active_pad_idx + 1, _stop_pads.size()]
+				hud_state.prompt_text = "BRAKE! Stop completely inside green Pad %d!" % (_active_pad_idx + 1)
+				hud_state.sub_prompt = "Release throttle or push brake to stop!"
+				hud_state.callout_text = "BRAKE! STOP HERE!"
+				hud_state.callout_sub = "Come to a full stop inside the green circle!"
+				hud_state.callout_color = "red"
+				hud_state.callout_cue_id = "brake_stop"
 		else:
-			hud_state.prompt_text = "Push the left stick up slowly toward green pad %d!" % (_active_pad_idx + 1)
-			hud_state.sub_prompt = "Release throttle early so drag brake stops you smoothly."
+			var to_pad: Vector2 = t_pos - pk.pos
+			var closing_speed: float = pk.velocity_2d().dot(to_pad.normalized()) if to_pad.length_squared() > 0.01 else 0.0
+			if _l1_overshoot_timer > 0.0:
+				hud_state.prompt_text = "Too fast! Come back and STOP inside green Pad %d!" % (_active_pad_idx + 1)
+				hud_state.sub_prompt = "Reverse or drive around, then brake inside the glowing circle."
+				hud_state.callout_text = "TOO FAST! STOP IN GREEN PAD!"
+				hud_state.callout_sub = "Reverse or loop back and stop completely inside!"
+				hud_state.callout_color = "red"
+				hud_state.callout_cue_id = "too_fast"
+			elif dist <= t_rad + 5.2 and closing_speed > 0.85:
+				hud_state.prompt_text = "SLOW DOWN & BRAKE for green Pad %d!" % (_active_pad_idx + 1)
+				hud_state.sub_prompt = "Release throttle early and stop right inside the circle!"
+				hud_state.callout_text = "SLOW DOWN! BRAKE!"
+				hud_state.callout_sub = "Stop inside green Pad %d!" % (_active_pad_idx + 1)
+				hud_state.callout_color = "amber"
+				hud_state.callout_cue_id = "slow_down"
+			elif _l1_pad_clear_timer > 0.0:
+				hud_state.prompt_text = "Nice stop! Now drive gently to green Pad %d!" % (_active_pad_idx + 1)
+				hud_state.sub_prompt = "Remember to brake and stop inside the next glowing circle!"
+				hud_state.callout_text = "GREAT STOP! NEXT PAD!"
+				hud_state.callout_sub = "Drive gently to green Pad %d and stop!" % (_active_pad_idx + 1)
+				hud_state.callout_color = "green"
+				hud_state.callout_cue_id = "great_stop"
+			else:
+				hud_state.prompt_text = "Drive gently to green Pad %d and STOP inside!" % (_active_pad_idx + 1)
+				hud_state.sub_prompt = "Release throttle / brake early to hold still inside the circle."
 
 
 func _refresh_hud_lesson_2(pk: KartPhysics.KartState) -> void:
@@ -1118,6 +1194,11 @@ func _refresh_hud_lesson_2(pk: KartPhysics.KartState) -> void:
 		else:
 			hud_state.prompt_text = "Smooth steady throttle through the sweeping stars!"
 		hud_state.sub_prompt = "Stars collected: %d / %d" % [done_count, _stars.size()]
+		if done_count == _stars.size() - 1:
+			hud_state.callout_text = "LAST GOLD STAR!"
+			hud_state.callout_sub = "Grab it to finish Lesson 2!"
+			hud_state.callout_color = "gold"
+			hud_state.callout_cue_id = "last_star"
 
 
 func _refresh_hud_lesson_3(pk: KartPhysics.KartState) -> void:
@@ -1172,8 +1253,16 @@ func _refresh_hud_lesson_3(pk: KartPhysics.KartState) -> void:
 			hud_state.ghost_active = true
 			if g.y < -0.15:
 				hud_state.prompt_text = "Coming at you! Steer Blue (car-left) to move toward screen-right!"
+				hud_state.callout_text = "STEER BLUE! LEFT!"
+				hud_state.callout_sub = "Follow the Blue arc on Tux's car!"
+				hud_state.callout_color = "blue"
+				hud_state.callout_cue_id = "steer_blue"
 			elif g.y > 0.15:
 				hud_state.prompt_text = "Coming at you! Steer Orange (car-right) to move toward screen-left!"
+				hud_state.callout_text = "STEER ORANGE! RIGHT!"
+				hud_state.callout_sub = "Follow the Orange arc on Tux's car!"
+				hud_state.callout_color = "amber"
+				hud_state.callout_cue_id = "steer_orange"
 			else:
 				hud_state.prompt_text = "Coming toward you! Look at the headlights and car colours!"
 			hud_state.sub_prompt = "Pass A of 3 (Full arcs + ghost stick) - Gate %d / 3" % (_flip_pass_gate_idx + 1)
@@ -1181,13 +1270,27 @@ func _refresh_hud_lesson_3(pk: KartPhysics.KartState) -> void:
 			hud_state.ghost_active = is_off_line
 			hud_state.prompt_text = "Pass B: Colours are at 50%! Follow the car's Blue/Orange sides."
 			hud_state.sub_prompt = "Ghost stick appears if you drift off-line - Gate %d / 3" % (_flip_pass_gate_idx + 1)
+			if _flip_notice_timer > 0.0:
+				hud_state.callout_text = "HALF AIDS! YOU CAN DO IT!"
+				hud_state.callout_sub = "Drive through the 3 glowing gates!"
+				hud_state.callout_color = "amber"
+				hud_state.callout_cue_id = "pass_b"
 		else:
 			hud_state.ghost_active = false
 			hud_state.prompt_text = "Pass C: Headlights only! You know the flip - steer through the gates!"
 			hud_state.sub_prompt = "No ground arcs - Gate %d / 3" % (_flip_pass_gate_idx + 1)
+			if _flip_notice_timer > 0.0:
+				hud_state.callout_text = "FINAL PASS! HEADLIGHTS ONLY!"
+				hud_state.callout_sub = "You've got this - drive through all 3 gates!"
+				hud_state.callout_color = "gold"
+				hud_state.callout_cue_id = "pass_c"
 
 		if _flip_notice_timer > 0.0 and _flip_pass_retries > 0 and _flip_pass_gate_idx == 0:
 			hud_state.sub_prompt = "Let's line up cleanly and try this pass again!"
+			hud_state.callout_text = "TRY AGAIN! SLOW AND STEADY!"
+			hud_state.callout_sub = "Steer gently through each glowing gate!"
+			hud_state.callout_color = "amber"
+			hud_state.callout_cue_id = "try_again"
 
 
 func _refresh_hud_lesson_4(world: RaceWorld, pk: KartPhysics.KartState) -> void:
@@ -1305,7 +1408,8 @@ func _refresh_hud_lesson_5(world: RaceWorld, pk: KartPhysics.KartState) -> void:
 		else:
 			hud_state.sub_prompt = "Bumping a cone just tips it gently - keep weaving!"
 	elif _garage_phase and not hud_state.completed:
-		var in_bay: bool = world.track.is_point_in_garage_bay(pk.pos, 0.15)
+		var in_bay: bool = world.track.is_point_in_garage_bay(pk.pos, 0.0)
+		var dist_bay: float = pk.pos.distance_to(_garage_center)
 		var approach_pt := Vector2(_garage_center.x - 2.4, -7.8)
 		var steer_target: Vector2 = _garage_center
 		# Guide to a comfortable turn-in point before swinging 90 deg south into the doorway
@@ -1320,12 +1424,31 @@ func _refresh_hud_lesson_5(world: RaceWorld, pk: KartPhysics.KartState) -> void:
 		if in_bay and absf(pk.speed) < L5_GARAGE_SPEED_MAX:
 			hud_state.prompt_text = "Nice parking! Hold still inside the blue garage..."
 			hud_state.sub_prompt = "Parked %.1f / %.1f s" % [_garage_hold_timer, L5_GARAGE_HOLD_SEC]
+			hud_state.callout_text = "HOLD STILL! %.0f%%" % (hold_frac * 100.0)
+			hud_state.callout_sub = "Parked in the blue garage!"
+			hud_state.callout_color = "green"
+			hud_state.callout_cue_id = "hold_still"
 		elif in_bay:
-			hud_state.prompt_text = "Ease off the throttle to stop inside the blue garage!"
-			hud_state.sub_prompt = "Hold still for 1.5 seconds to finish."
+			hud_state.prompt_text = "BRAKE! Stop inside the blue garage!"
+			hud_state.sub_prompt = "Hold still for 1 second to finish."
+			hud_state.callout_text = "BRAKE! STOP IN GARAGE!"
+			hud_state.callout_sub = "Come to a gentle stop inside the blue box!"
+			hud_state.callout_color = "red"
+			hud_state.callout_cue_id = "brake_garage"
+		elif dist_bay < 6.5 and absf(pk.speed) > 0.9:
+			hud_state.prompt_text = "Slow down and steer gently into the blue garage!"
+			hud_state.sub_prompt = "Brake to a stop inside the blue parking bay."
+			hud_state.callout_text = "SLOW DOWN! PARK HERE!"
+			hud_state.callout_sub = "Steer into the blue garage and brake!"
+			hud_state.callout_color = "amber"
+			hud_state.callout_cue_id = "slow_park"
 		else:
 			hud_state.prompt_text = "Slalom done! Drive or reverse gently into the blue garage!"
-			hud_state.sub_prompt = "South-west driveway bay - hold still for 1.5 s."
+			hud_state.sub_prompt = "South-west driveway bay - hold still for 1 s."
+			hud_state.callout_text = "PARK IN THE BLUE GARAGE!"
+			hud_state.callout_sub = "Drive gently into the blue 'P' bay and stop!"
+			hud_state.callout_color = "blue"
+			hud_state.callout_cue_id = "park_garage"
 
 
 func _refresh_hud_lesson_6(world: RaceWorld, pk: KartPhysics.KartState) -> void:
@@ -1347,6 +1470,16 @@ func _refresh_hud_lesson_6(world: RaceWorld, pk: KartPhysics.KartState) -> void:
 		var rank_word: String = "1st" if pk.rank == 1 else ("2nd" if pk.rank == 2 else "3rd")
 		hud_state.prompt_text = "Backyard Fun Race! Lap %d / 3 - %s Place!" % [mini(pk.lap, 3), rank_word]
 		hud_state.sub_prompt = "Finish all 3 laps to win your Junior Tux Driver badge!"
+		if pk.held_powerup != SimConstants.PowerupType.NONE:
+			hud_state.callout_text = "USE %s!" % SimConstants.powerup_name(pk.held_powerup).to_upper()
+			hud_state.callout_sub = "Press Space or your controller Power-Up button!"
+			hud_state.callout_color = "gold"
+			hud_state.callout_cue_id = "use_powerup"
+		elif pk.lap == 3 and pk.checkpoints_cleared == 0:
+			hud_state.callout_text = "FINAL LAP! GO TUX!"
+			hud_state.callout_sub = "Finish strong for your Junior Tux Driver badge!"
+			hud_state.callout_color = "green"
+			hud_state.callout_cue_id = "final_lap"
 
 
 # ==============================================================================

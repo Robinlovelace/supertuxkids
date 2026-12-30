@@ -12,6 +12,7 @@ extends SceneTree
 const T12InputScript = preload("../scripts/input/t12_input.gd")
 const CalibrationWizardScript = preload("../scripts/input/calibration_wizard.gd")
 const SoundSynthScript = preload("../scripts/audio/sound_synth.gd")
+const VoiceCoachScript = preload("../scripts/audio/voice_coach.gd")
 
 var passed: int = 0
 var failed: int = 0
@@ -35,6 +36,8 @@ func _init() -> void:
 	_test_r1_sound_synth_shutdown_and_arpeggio_smoothness()
 	_test_r2_touch_kb_fallback_and_hotplug()
 	_test_r2_calibration_wizard_stick_release_and_ratchet()
+	_test_mt12_surface_pistol_grip_calibration_and_preset()
+	_test_voice_coach_read_along_and_priorities()
 
 	print("=== Summary: %d passed, %d failed ===" % [passed, failed])
 	quit(0 if failed == 0 else 1)
@@ -1355,6 +1358,153 @@ func _test_r2_calibration_wizard_stick_release_and_ratchet() -> void:
 			str(wiz_c2.detected_throttle_inverted), str(wiz_c2.detected_ratcheted_throttle)
 		]
 	)
+
+
+func _test_mt12_surface_pistol_grip_calibration_and_preset() -> void:
+	print("\n[17] RadioMaster MT12 surface pistol-grip preset & spring-centred reverse calibration")
+	var dt: float = 1.0 / 60.0
+
+	# (a) Default preset for EdgeTX Radiomaster MT12 Joystick maps Ch1 wheel (axis 0) + Ch2 spring trigger (axis 1)
+	var mt12_name: String = "EdgeTX Radiomaster MT12 Joystick"
+	_expect(
+		T12InputScript.is_rc_transmitter_name(mt12_name)
+		and T12InputScript.is_surface_rc_transmitter_name(mt12_name)
+		and not T12InputScript.is_surface_rc_transmitter_name("RadioMaster T12 EdgeTX"),
+		"Surface RC detection identifies RadioMaster MT12 without affecting twin-stick T12"
+	)
+
+	var inp = T12InputScript.new()
+	inp.allow_p1_keyboard_fallback = false
+	inp.register_virtual_joypad(0, mt12_name, "0300d5d809120000544f000011010000", 8)
+	inp.auto_assign_slots(1)
+	# Pull trigger -> +1.0 (forward), push trigger forward -> -1.0 (reverse)
+	inp.set_virtual_axes(0, PackedFloat32Array([0.0, 1.0, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]))
+	var f_fwd = inp.poll_slot(0)
+	inp.set_virtual_axes(0, PackedFloat32Array([0.0, -1.0, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]))
+	var f_rev = inp.poll_slot(0)
+	_expect(
+		absf(f_fwd.throttle - 1.0) < 0.001
+		and absf(f_rev.throttle - (-1.0)) < 0.001
+		and not inp.get_slot(0).profile.ratcheted_throttle,
+		"MT12 default preset supports Ch2 spring-centred forward (+1.0) AND reverse (-1.0) out of the box",
+		"fwd=%.3f rev=%.3f ratch=%s" % [f_fwd.throttle, f_rev.throttle, str(inp.get_slot(0).profile.ratcheted_throttle)]
+	)
+
+	# (b) CalibrationWizard regression: MT12 rests near 0.0; user ONLY pulls trigger (+0.985) in Step 2 (never pushes reverse).
+	# Must NOT misclassify as ratcheted, and MUST mirror reverse span so pushing forward (-1.0) reverses smoothly!
+	var wiz = CalibrationWizardScript.new()
+	wiz.start(mt12_name, "0300d5d809120000544f000011010000", 8)
+	# Step 0 HANDS_OFF: Ch1=-0.004, Ch2=-0.021, Ch3/4/7/8=-1.0
+	for _i: int in range(32):
+		wiz.update(PackedFloat32Array([-0.004, -0.021, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	# Step 1 STIR_CIRCLES: turn wheel full L/R [-0.999, +0.993], pull trigger only to +0.985 (never pushed negative!)
+	wiz.update(PackedFloat32Array([-0.999, -0.021, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	wiz.update(PackedFloat32Array([0.993, 0.985, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	wiz.update(PackedFloat32Array([-0.004, -0.021, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	wiz.confirm_step()
+	# Step 2 ASSIGN_THROTTLE: pull trigger (+0.985)
+	for _i: int in range(25):
+		wiz.update(PackedFloat32Array([-0.004, 0.985, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	# Step 3 ASSIGN_STEER: turn wheel right (+0.993)
+	for _i: int in range(25):
+		wiz.update(PackedFloat32Array([0.993, -0.021, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+
+	# Step 4 TEST_DRIVE: push trigger forward halfway (-0.51) and full (-1.0)
+	wiz.update(PackedFloat32Array([-0.004, -0.51, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	var half_rev: float = wiz.preview_throttle
+	wiz.update(PackedFloat32Array([-0.004, -1.0, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	var full_rev: float = wiz.preview_throttle
+	wiz.update(PackedFloat32Array([-0.004, 0.985, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	var full_fwd: float = wiz.preview_throttle
+	var prof = wiz.apply_to_profile()
+	_expect(
+		wiz.is_complete()
+		and wiz.detected_throttle_axis == 1
+		and not wiz.detected_ratcheted_throttle
+		and not prof.ratcheted_throttle
+		and prof.throttle_axis.min_val <= -0.95
+		and half_rev < -0.20 and half_rev > -0.65
+		and absf(full_rev - (-1.0)) < 0.001
+		and absf(full_fwd - 1.0) < 0.001,
+		"MT12 calibration stays spring-centred and yields smooth proportional reverse even if reverse wasn't swept in Step 2",
+		"ratch=%s min=%.3f half_rev=%.3f full_rev=%.3f full_fwd=%.3f" % [
+			str(prof.ratcheted_throttle), prof.throttle_axis.min_val, half_rev, full_rev, full_fwd
+		]
+	)
+
+	# (c) Step 4 manual toggle helpers work and persist through apply_to_profile()
+	wiz.toggle_throttle_inverted()
+	wiz.update(PackedFloat32Array([-0.004, -1.0, -1.0, -1.0, 0.0, 0.0, -1.0, -1.0]), dt)
+	var inv_fwd: float = wiz.preview_throttle
+	wiz.toggle_steer_inverted()
+	var prof_inv = wiz.apply_to_profile()
+	_expect(
+		absf(inv_fwd - 1.0) < 0.001
+		and prof_inv.throttle_axis.inverted
+		and prof_inv.steer_axis.inverted,
+		"Step 4 Invert Throttle / Invert Steer toggles take effect immediately and persist in apply_to_profile()",
+		"inv_fwd=%.3f t_inv=%s s_inv=%s" % [inv_fwd, str(prof_inv.throttle_axis.inverted), str(prof_inv.steer_axis.inverted)]
+	)
+
+
+func _test_voice_coach_read_along_and_priorities() -> void:
+	print("\n[18] VoiceCoach hybrid read-along word-highlighting, cooldowns & priority interrupts")
+
+	var vc = VoiceCoachScript.new()
+	root.add_child(vc)
+
+	var started: bool = vc.speak_cue("slow_down")
+	var st0: Dictionary = vc.get_read_along_state()
+	var bb0: String = VoiceCoachScript.format_read_along_bbcode(st0["words"], int(st0["word_index"]))
+	_expect(
+		started
+		and bool(st0["speaking"])
+		and int(st0["word_index"]) == 0
+		and (st0["words"] as PackedStringArray).size() == 3
+		and bb0.contains("[color=#FFE84D][u]SLOW[/u][/color]"),
+		"VoiceCoach starts 'SLOW DOWN! BRAKE!' and highlights first word in bright gold BBCode",
+		"speaking=%s idx=%d bb=%s" % [str(st0["speaking"]), int(st0["word_index"]), bb0]
+	)
+
+	# Advance read-along halfway in normal frame steps -> word index should step forward through words
+	for _i: int in range(8):
+		vc.step_read_along(0.1)
+	var st_mid: Dictionary = vc.get_read_along_state()
+	_expect(
+		bool(st_mid["speaking"]) and int(st_mid["word_index"]) >= 1,
+		"Read-along word highlight advances cleanly across spoken words over time",
+		"idx=%d" % int(st_mid["word_index"])
+	)
+
+	# Lower-priority cue cannot interrupt urgent cue, while higher-priority celebration CAN
+	var low_blocked: bool = vc.speak_cue("lesson1_start")
+	var high_allowed: bool = vc.speak_cue("great_stop")
+	var st_hi: Dictionary = vc.get_read_along_state()
+	_expect(
+		(not low_blocked)
+		and high_allowed
+		and String(st_hi["cue_id"]) == "great_stop",
+		"Higher-priority celebration cue interrupts cleanly while lower-priority cue is blocked",
+		"low=%s high=%s active=%s" % [str(low_blocked), str(high_allowed), String(st_hi["cue_id"])]
+	)
+
+	# Complete utterance and verify cooldown blocks immediate re-trigger of too_fast (3.2 s cooldown > ~2.4 s speech)
+	vc.stop()
+	vc.clear_cooldowns()
+	var tf_ok: bool = vc.speak_cue("too_fast")
+	for _i: int in range(26):
+		vc.step_read_along(0.1)
+	var finished_cleanly: bool = not vc.is_speaking()
+	var spam_allowed: bool = vc.speak_cue("too_fast")
+	_expect(
+		tf_ok and finished_cleanly and not spam_allowed,
+		"VoiceCoach clears active read-along cleanly on completion and enforces cue cooldown",
+		"tf=%s finished=%s spam_allowed=%s" % [str(tf_ok), str(finished_cleanly), str(spam_allowed)]
+	)
+
+	vc.shutdown()
+	root.remove_child(vc)
+	vc.free()
 
 
 ## Returns peak amplitude in [0, 1], or -1.0 if any sample is NaN/Inf or out of [-1, 1].

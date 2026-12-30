@@ -725,6 +725,10 @@ func _build_kart_visual(kart_id: int, palette_index: int) -> Dictionary:
 		"fpv_hidden_nodes": fpv_hidden_nodes,
 		"fl_pivot": fl_pivot,
 		"fr_pivot": fr_pivot,
+		"rl_holder": rl_holder,
+		"rr_holder": rr_holder,
+		"rim_mat": rim_mat,
+		"visual_wheel_scale": 1.0,
 		"wheel_spins": wheel_spins,
 		"antenna_pivot": antenna_pivot,
 		"headlight_mat": headlight_mat,
@@ -770,16 +774,59 @@ func _update_kart_visual(
 	root.position = SimConstants.sim_to_world(kart.pos, 0.0)
 	root.rotation.y = SimConstants.sim_yaw_to_world_rot_y(kart.yaw)
 
-	# Expressive decoupled chassis lean (roll_rad, pitch_rad) + subtle idle vibration
+	# Smoothly grow wheels & lift suspension as Kit collects gold coins (Big Wheels / Mega Wheels!)
+	var target_ws: float = clampf(kart.wheel_scale, 1.0, 2.35)
+	var cur_ws: float = float(vis.get("visual_wheel_scale", 1.0))
+	cur_ws = lerpf(cur_ws, target_ws, 0.14)
+	if absf(cur_ws - target_ws) < 0.002:
+		cur_ws = target_ws
+	vis["visual_wheel_scale"] = cur_ws
+	var grow_extra: float = maxf(cur_ws - 1.0, 0.0)
+	var width_sc: float = lerpf(1.0, cur_ws, 0.85)
+	var out_mult: float = 1.0 + 0.34 * grow_extra
+
+	var fl_p: Node3D = vis["fl_pivot"] as Node3D
+	var fr_p: Node3D = vis["fr_pivot"] as Node3D
+	var rl_h: Node3D = vis["rl_holder"] as Node3D
+	var rr_h: Node3D = vis["rr_holder"] as Node3D
+	fl_p.position = Vector3(-0.58 * out_mult, 0.24 * cur_ws, -0.66)
+	fr_p.position = Vector3(0.58 * out_mult, 0.24 * cur_ws, -0.66)
+	rl_h.position = Vector3(-0.60 * out_mult, 0.26 * cur_ws, 0.66)
+	rr_h.position = Vector3(0.60 * out_mult, 0.26 * cur_ws, 0.66)
+	var wheel_vec := Vector3(width_sc, cur_ws, cur_ws)
+	fl_p.scale = wheel_vec
+	fr_p.scale = wheel_vec
+	rl_h.scale = wheel_vec
+	rr_h.scale = wheel_vec
+
+	# Turn wheel rims shiny glowing gold once Big Wheels unlock!
+	var rim_m: StandardMaterial3D = vis.get("rim_mat", null) as StandardMaterial3D
+	if rim_m != null:
+		var bw_tier: int = kart.get_big_wheels_tier()
+		if bw_tier >= 2:
+			rim_m.albedo_color = Color(1.0, 0.86, 0.16)
+			rim_m.emission_enabled = true
+			rim_m.emission = Color(1.0, 0.72, 0.06)
+			rim_m.emission_energy_multiplier = 0.85 + 0.35 * sin(time_s * 6.0)
+		elif bw_tier == 1:
+			rim_m.albedo_color = Color(1.0, 0.84, 0.24)
+			rim_m.emission_enabled = true
+			rim_m.emission = Color(1.0, 0.74, 0.10)
+			rim_m.emission_energy_multiplier = 0.45
+		else:
+			rim_m.albedo_color = Color(0.92, 0.94, 0.97)
+			rim_m.emission_enabled = false
+
+	# Expressive decoupled chassis lean (roll_rad, pitch_rad) + lifted monster-truck suspension
 	var chassis: Node3D = vis["chassis"] as Node3D
 	var idle_bob: float = 0.006 * sin(time_s * 22.0 + float(kart.kart_id) * 1.9)
-	chassis.position.y = idle_bob
+	chassis.position.y = idle_bob + 0.26 * grow_extra
 	chassis.rotation.z = kart.roll_rad
 	chassis.rotation.x = kart.pitch_rad
 
 	# Front wheel Ackermann visual steering (+steer_angle = car-RIGHT => -Y rot)
-	(vis["fl_pivot"] as Node3D).rotation.y = -kart.steer_angle
-	(vis["fr_pivot"] as Node3D).rotation.y = -kart.steer_angle
+	fl_p.rotation.y = -kart.steer_angle
+	fr_p.rotation.y = -kart.steer_angle
 
 	# Expressive Tux penguin looks subtly into corners while steering
 	var tux_driver: Node3D = vis.get("tux_driver", null) as Node3D

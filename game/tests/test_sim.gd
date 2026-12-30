@@ -26,6 +26,8 @@ func _init() -> void:
 	_test_lan_snapshot_roundtrip()
 	_test_round1_sim_regressions()
 	_test_round2_sim_regressions()
+	_test_super_kid_boost_handicap()
+	_test_gold_coins_and_big_wheels()
 
 	var elapsed_ms: float = float(Time.get_ticks_usec() - start_usec) / 1000.0
 	print("\n=== Summary: %d passed, %d failed (%.1f ms) ===" % [passed, failed, elapsed_ms])
@@ -1227,4 +1229,84 @@ func _test_round2_sim_regressions() -> void:
 		monotonic_drops == 0 and lap2_prog > 1.0,
 		"Figure-8 spline-weighted progress is strictly monotonic across all 6 segments and Lap 2 crossing",
 		"drops=%d prev=%.4f lap2=%.4f" % [monotonic_drops, prev_prog, lap2_prog]
+	)
+
+
+func _test_super_kid_boost_handicap() -> void:
+	print("\n[15] Super Kid Boost multiplayer handicap (boosted speed/accel + confetti immunity + rival ease)")
+	var w := RaceWorld.new()
+	w.setup_quick_race("backyard_oval", 2, 0, 3, false)
+	w.set_governor(SimConstants.GovernorLevel.CRUISER)
+	w.set_kid_boost_kart(0)
+
+	# Give both players identical full throttle and confetti slow timer; P0 must clear confetti & outrun P1 decisively
+	w.get_kart(0).confetti_slow_timer = 1.5
+	w.get_kart(1).confetti_slow_timer = 0.0
+	for _i: int in range(90):
+		w.step({
+			0: KartPhysics.KartInput.from_values(1.0, 0.0),
+			1: KartPhysics.KartInput.from_values(1.0, 0.0),
+		}, SimConstants.FIXED_DT)
+
+	var spd0: float = w.get_kart(0).speed
+	var spd1: float = w.get_kart(1).speed
+	_expect(
+		w.get_kart(0).confetti_slow_timer == 0.0
+		and spd0 > spd1 * 1.65,
+		"Super Kid Boost makes chosen player dramatically faster (~1.8x) and immune to confetti slow",
+		"spd0=%.2f spd1=%.2f ratio=%.2f" % [spd0, spd1, spd0 / maxf(spd1, 0.01)]
+	)
+
+
+func _test_gold_coins_and_big_wheels() -> void:
+	print("\n[16] Gold Coins & Big Wheels / Mega Wheels progression (human-only pickups)")
+	var w := RaceWorld.new()
+	w.setup_quick_race("backyard_oval", 1, 1, 3, false)
+	var kh: KartPhysics.KartState = w.get_kart(0)
+	var kai: KartPhysics.KartState = w.get_kart(1)
+
+	_expect(
+		w.powerups.coins_enabled and w.powerups.gold_coins.size() == SimConstants.COIN_COUNT_PER_TRACK,
+		"Race spawns 18 spinning gold coins around the track",
+		"count=%d" % w.powerups.gold_coins.size()
+	)
+
+	# AI driving right over a coin must NOT steal it from human players
+	var c0_pos: Vector2 = w.powerups.gold_coins[0].pos
+	kai.pos = c0_pos
+	w.powerups.step(w.karts, w.track, SimConstants.FIXED_DT, 1, w.events)
+	_expect(
+		kai.coins == 0 and w.powerups.gold_coins[0].active,
+		"AI rivals do not steal gold coins from human players"
+	)
+
+	# Human collects 5 coins -> Big Wheels unlocked! Collects 10 -> Mega Wheels unlocked!
+	var unlocked_t1: bool = false
+	var unlocked_t2: bool = false
+	var scale_at_5: float = 1.0
+	for i: int in range(10):
+		kh.pos = w.powerups.gold_coins[i].pos
+		var evs: Array[Dictionary] = []
+		w.powerups.step(w.karts, w.track, SimConstants.FIXED_DT, i + 2, evs)
+		if i == 4:
+			scale_at_5 = kh.wheel_scale
+		for ev: Dictionary in evs:
+			if String(ev.get("vfx", "")) == "big_wheels_unlock":
+				var tier: int = int((ev.get("extra", {}) as Dictionary).get("tier", 0))
+				if tier == 1:
+					unlocked_t1 = true
+				elif tier == 2:
+					unlocked_t2 = true
+
+	_expect(
+		kh.coins == 10
+		and unlocked_t1
+		and unlocked_t2
+		and scale_at_5 >= 1.65
+		and kh.wheel_scale >= 2.15
+		and kh.get_speed_multiplier() >= SimConstants.MEGA_WHEELS_SPEED_MULT - 0.001,
+		"Collecting 5 gold coins unlocks Big Wheels (~1.68x) and 10 unlocks Mega Wheels (~2.20x + speed boost)",
+		"coins=%d t1=%s t2=%s s5=%.2f s10=%.2f mult=%.2f" % [
+			kh.coins, str(unlocked_t1), str(unlocked_t2), scale_at_5, kh.wheel_scale, kh.get_speed_multiplier()
+		]
 	)

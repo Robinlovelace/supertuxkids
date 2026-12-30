@@ -518,6 +518,10 @@ var _orient_lbl: Label
 var _wrong_way_panel: PanelContainer
 var _wrong_way_style: StyleBoxFlat
 var _wrong_way_lbl: Label
+var _callout_panel: PanelContainer
+var _callout_style: StyleBoxFlat
+var _callout_rtl: RichTextLabel
+var _callout_sub_lbl: Label
 
 # Top-Right card
 var _tr_speed_lbl: Label
@@ -709,7 +713,8 @@ func update_hud(
 	fps: float,
 	frame_ms: float,
 	lesson_hud: Variant = null,
-	touch_visible: bool = false
+	touch_visible: bool = false,
+	voice_state: Dictionary = {}
 ) -> void:
 	if _root == null:
 		return
@@ -740,6 +745,8 @@ func update_hud(
 	var is_non_lap_lesson: bool = in_tutorial and (lesson_id == 1 or lesson_id == 2 or lesson_id == 3 or lesson_id == 5)
 	if in_tutorial:
 		_tl_title_lbl.text = "TUX SCHOOL  |  LESSON %d" % lesson_id
+	elif world.kid_boost_kart_id == primary_kart.kart_id:
+		_tl_title_lbl.text = "%s  |  SUPER KID!" % track_title.to_upper()
 	else:
 		_tl_title_lbl.text = track_title.to_upper()
 
@@ -772,7 +779,7 @@ func update_hud(
 				else:
 					_tl_lap_lbl.text = "GARAGE BAY"
 					_tl_cp_dots.set_progress(5, 5)
-					_tl_cp_lbl.text = "HOLD 1.5s"
+					_tl_cp_lbl.text = "HOLD 1s"
 		_tl_time_lbl.text = "TIME %s   BUMPS %d" % [_format_time(l_elapsed), l_bumps]
 	else:
 		var total_cps: int = world.track.get_checkpoints().size() if world.track != null else 4
@@ -785,7 +792,20 @@ func update_hud(
 		_tl_cp_lbl.text = "CP %d/%d" % [primary_kart.checkpoints_cleared, total_cps]
 
 		var best_str: String = "--:--.-" if primary_kart.best_lap_time <= 0.0 else _format_time(primary_kart.best_lap_time)
-		_tl_time_lbl.text = "TIME %s   BEST %s" % [_format_time(primary_kart.lap_timer), best_str]
+		if world.powerups != null and world.powerups.coins_enabled:
+			var bw_tier: int = primary_kart.get_big_wheels_tier()
+			var coin_tag: String
+			if bw_tier >= 2:
+				coin_tag = "MEGA WHEELS! (%d COINS)" % primary_kart.coins
+			elif bw_tier == 1:
+				coin_tag = "BIG WHEELS! (%d/%d COINS)" % [primary_kart.coins, SimConstants.MEGA_WHEELS_COINS]
+			else:
+				coin_tag = "COINS %d/%d -> BIG WHEELS" % [primary_kart.coins, SimConstants.BIG_WHEELS_COINS]
+			_tl_time_lbl.text = "%s   |   %s" % [coin_tag, _format_time(primary_kart.lap_timer)]
+			_tl_time_lbl.add_theme_color_override("font_color", COLOR_GOLD if primary_kart.coins > 0 else TEXT_MUTED)
+		else:
+			_tl_time_lbl.text = "TIME %s   BEST %s" % [_format_time(primary_kart.lap_timer), best_str]
+			_tl_time_lbl.add_theme_color_override("font_color", TEXT_MUTED)
 
 	# Position pill in multi-kart races
 	var show_pos: bool = is_race_mode and world.karts.size() > 1
@@ -874,6 +894,7 @@ func update_hud(
 	_tutorial_panel.visible = in_tutorial
 	if in_tutorial:
 		_update_tutorial_banner(lesson_hud)
+	_update_action_callout(lesson_hud, in_tutorial, show_wrong_way, world.race_state == SimConstants.RaceState.COUNTDOWN, voice_state)
 
 	if human_karts.size() >= 2:
 		_powerup_panel.visible = false
@@ -934,6 +955,74 @@ func _update_tutorial_banner(lesson_hud: Variant) -> void:
 	_tut_progress_bar.value = prog * 100.0
 
 
+func _update_action_callout(
+	lesson_hud: Variant,
+	in_tutorial: bool,
+	showing_wrong_way: bool,
+	in_countdown: bool,
+	voice_state: Dictionary = {}
+) -> void:
+	if _callout_panel == null or _callout_rtl == null:
+		return
+	if in_countdown:
+		_callout_panel.visible = false
+		return
+
+	var voice_speaking: bool = bool(voice_state.get("speaking", false))
+	var voice_words_v: Variant = voice_state.get("words", PackedStringArray())
+	var voice_words: PackedStringArray = voice_words_v as PackedStringArray if (voice_words_v is PackedStringArray) else PackedStringArray()
+	var voice_word_idx: int = int(voice_state.get("word_index", -1))
+
+	var text: String = ""
+	var sub: String = ""
+	var col_key: String = "amber"
+	var use_read_along: bool = false
+
+	if voice_speaking and not voice_words.is_empty():
+		use_read_along = true
+		text = String(voice_state.get("text", "")).strip_edges()
+		sub = String(voice_state.get("sub", "")).strip_edges()
+		col_key = String(voice_state.get("color", "amber")).to_lower()
+	elif in_tutorial and not showing_wrong_way and lesson_hud != null:
+		text = String(_read_prop(lesson_hud, "callout_text", "")).strip_edges()
+		sub = String(_read_prop(lesson_hud, "callout_sub", "")).strip_edges()
+		col_key = String(_read_prop(lesson_hud, "callout_color", "amber")).to_lower()
+
+	if text.is_empty():
+		_callout_panel.visible = false
+		return
+
+	var pulse: float = 0.5 + 0.5 * sin(_anim_time * 8.0)
+
+	match col_key:
+		"red":
+			_callout_style.bg_color = Color(0.82 + 0.14 * pulse, 0.16 + 0.08 * pulse, 0.12, 0.95)
+			_callout_style.border_color = Color(1.0, 0.84, 0.34, 1.0)
+		"green":
+			_callout_style.bg_color = Color(0.10, 0.56 + 0.12 * pulse, 0.28, 0.95)
+			_callout_style.border_color = Color(0.56, 1.0, 0.72, 1.0)
+		"blue":
+			_callout_style.bg_color = Color(0.10, 0.38 + 0.10 * pulse, 0.78, 0.95)
+			_callout_style.border_color = Color(0.52, 0.88, 1.0, 1.0)
+		"gold":
+			_callout_style.bg_color = Color(0.74, 0.52 + 0.10 * pulse, 0.06, 0.95)
+			_callout_style.border_color = Color(1.0, 0.94, 0.44, 1.0)
+		_:
+			# Bright attention-grabbing amber ("SLOW DOWN! BRAKE!")
+			_callout_style.bg_color = Color(0.88 + 0.10 * pulse, 0.42 + 0.12 * pulse, 0.06, 0.96)
+			_callout_style.border_color = Color(1.0, 0.92, 0.38, 1.0)
+
+	if use_read_along:
+		_callout_rtl.text = VoiceCoach.format_read_along_bbcode(voice_words, voice_word_idx)
+		_callout_sub_lbl.text = ("READ ALONG  |  %s" % sub) if not sub.is_empty() else "READ ALONG"
+		_callout_sub_lbl.visible = true
+	else:
+		_callout_rtl.text = "[center][font_size=32][color=#FFFFFF]%s[/color][/font_size][/center]" % text
+		_callout_sub_lbl.text = sub
+		_callout_sub_lbl.visible = not sub.is_empty()
+	_callout_panel.visible = true
+
+
 func _update_powerup_card(kart: KartPhysics.KartState) -> void:
 	var held: int = int(kart.held_powerup)
 	_powerup_icon.set_state(held, _anim_time)
@@ -987,10 +1076,18 @@ func _update_multiplayer_cards(world: RaceWorld, players: Array[KartPhysics.Kart
 		var pu_lbl: Label = entry["pu_lbl"] as Label
 
 		var def_name: String = "Player %d" % (k.kart_id + 1)
-		badge_lbl.text = k.display_name if k.display_name == def_name else ("P%d %s" % [k.kart_id + 1, k.display_name])
-		badge_lbl.add_theme_color_override("font_color", accent.lightened(0.22))
+		var base_lbl: String = k.display_name if k.display_name == def_name else ("P%d %s" % [k.kart_id + 1, k.display_name])
+		var is_kid_boosted: bool = (world.kid_boost_kart_id == k.kart_id)
+		badge_lbl.text = ("%s [SUPER!]" % base_lbl) if is_kid_boosted else base_lbl
+		badge_lbl.add_theme_color_override("font_color", COLOR_GOLD if is_kid_boosted else accent.lightened(0.22))
+		if is_kid_boosted:
+			style.border_color = COLOR_GOLD
 		rank_lbl.text = _ordinal(k.rank)
-		lap_lbl.text = "L%d/%d" % [mini(k.lap, world.target_laps), world.target_laps]
+		if world.powerups != null and world.powerups.coins_enabled:
+			var bw_s: String = "MEGA" if k.get_big_wheels_tier() >= 2 else ("BIG" if k.get_big_wheels_tier() == 1 else "%dC" % k.coins)
+			lap_lbl.text = "L%d/%d %s" % [mini(k.lap, world.target_laps), world.target_laps, bw_s]
+		else:
+			lap_lbl.text = "L%d/%d" % [mini(k.lap, world.target_laps), world.target_laps]
 		pu_icon.set_state(int(k.held_powerup), _anim_time)
 		pu_lbl.text = (
 			_short_powerup_name(k.held_powerup)
@@ -1279,6 +1376,51 @@ func _build_top_center_pills() -> void:
 	_wrong_way_lbl.add_theme_font_size_override("font_size", 14)
 	_wrong_way_lbl.add_theme_color_override("font_color", Color.WHITE)
 	_wrong_way_panel.add_child(_wrong_way_lbl)
+
+	# Big high-contrast kid-friendly Action Callout ("SLOW DOWN! BRAKE!", "HOLD STILL!", etc.)
+	var callout_center := CenterContainer.new()
+	callout_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(callout_center)
+
+	_callout_panel = PanelContainer.new()
+	_callout_style = StyleBoxFlat.new()
+	_callout_style.bg_color = Color(0.90, 0.44, 0.06, 0.96)
+	_callout_style.border_color = Color(1.0, 0.92, 0.38, 1.0)
+	_callout_style.set_border_width_all(3)
+	_callout_style.set_corner_radius_all(18)
+	_callout_style.content_margin_left = 26
+	_callout_style.content_margin_right = 26
+	_callout_style.content_margin_top = 8
+	_callout_style.content_margin_bottom = 8
+	_callout_panel.add_theme_stylebox_override("panel", _callout_style)
+	_callout_panel.visible = false
+	_callout_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	callout_center.add_child(_callout_panel)
+
+	var callout_vbox := VBoxContainer.new()
+	callout_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	callout_vbox.add_theme_constant_override("separation", 2)
+	callout_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_callout_panel.add_child(callout_vbox)
+
+	_callout_rtl = RichTextLabel.new()
+	_callout_rtl.bbcode_enabled = true
+	_callout_rtl.fit_content = true
+	_callout_rtl.scroll_active = false
+	_callout_rtl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_callout_rtl.custom_minimum_size = Vector2(560.0, 44.0)
+	_callout_rtl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_callout_rtl.text = "[center][font_size=32][color=#FFFFFF]SLOW DOWN! BRAKE![/color][/font_size][/center]"
+	_callout_rtl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
+	_callout_rtl.add_theme_constant_override("shadow_offset_y", 2)
+	callout_vbox.add_child(_callout_rtl)
+
+	_callout_sub_lbl = Label.new()
+	_callout_sub_lbl.text = ""
+	_callout_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_callout_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_callout_sub_lbl.add_theme_color_override("font_color", Color(1.0, 0.97, 0.84))
+	callout_vbox.add_child(_callout_sub_lbl)
 
 
 func _build_top_right_card() -> void:

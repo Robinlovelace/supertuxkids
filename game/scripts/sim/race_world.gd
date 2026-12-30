@@ -19,6 +19,7 @@ var race_state: SimConstants.RaceState = SimConstants.RaceState.FREE_DRIVE
 var governor_index: int = SimConstants.DEFAULT_GOVERNOR
 var target_laps: int = SimConstants.DEFAULT_LAPS
 var family_catchup_enabled: bool = false
+var kid_boost_kart_id: int = -1
 var checkpoints_enabled: bool = true
 var wrong_way_enabled: bool = true
 var match_epoch: int = 0
@@ -113,12 +114,14 @@ func setup_race(
 	# Populate cones from track defaults
 	set_cones(track.get_cones())
 
-	# Populate gift-star item pads & gate boost pads in tutorial mode
+	# Populate gift-star item pads, gold coins, & gate boost pads in tutorial mode
 	powerups.setup_from_track(track)
 	powerups.enabled = (mode != SimConstants.RaceState.TUTORIAL)
 	powerups.boost_pads_enabled = (mode != SimConstants.RaceState.TUTORIAL)
+	powerups.coins_enabled = (mode != SimConstants.RaceState.TUTORIAL)
 	checkpoints_enabled = true
 	wrong_way_enabled = true
+	kid_boost_kart_id = -1
 	_bump_sfx_cooldowns.clear()
 
 	_update_standings()
@@ -207,6 +210,10 @@ func cycle_governor() -> void:
 
 func set_family_catchup(is_enabled: bool) -> void:
 	family_catchup_enabled = is_enabled
+
+
+func set_kid_boost_kart(kart_id: int) -> void:
+	kid_boost_kart_id = kart_id if kart_id >= 0 else -1
 
 
 func set_garage_bay_open(is_open: bool) -> void:
@@ -386,6 +393,14 @@ func step(inputs_by_kart_id: Dictionary = {}, dt: float = SimConstants.FIXED_DT)
 				var behind_m: float = (lead_player_prog - k.total_race_progress) * track.total_length
 				if behind_m >= SimConstants.FAMILY_CATCHUP_MIN_GAP_M:
 					speed_scale = SimConstants.FAMILY_CATCHUP_MULT
+
+		# Optional Super Kid Boost handicap (boosts chosen kid kart & eases rivals)
+		if kid_boost_kart_id >= 0 and race_state == SimConstants.RaceState.RACING and not k.finished:
+			if k.kart_id == kid_boost_kart_id:
+				speed_scale *= SimConstants.KID_BOOST_SPEED_MULT
+				k.confetti_slow_timer = 0.0
+			else:
+				speed_scale *= SimConstants.KID_BOOST_RIVAL_SCALE
 
 		# Power-up activation
 		if inp.powerup_pressed and k.held_powerup != SimConstants.PowerupType.NONE:

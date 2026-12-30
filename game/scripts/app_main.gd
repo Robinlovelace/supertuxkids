@@ -35,6 +35,7 @@ var lesson_manager: LessonManager = null
 var lan_multiplayer: LanMultiplayer = null
 
 var sound_synth: SoundSynth = null
+var voice_coach: VoiceCoach = null
 var camera_rig: CameraRig = null
 var track_renderer: TrackRenderer = null
 var kart_renderer: KartRenderer = null
@@ -62,6 +63,7 @@ var parent_settings: Dictionary = {
 	"touch_gimbals_mode": "auto",        # "auto" | "on" | "off"
 	"audio_volume": 0.75,
 	"audio_muted": false,
+	"voice_coach_enabled": true,
 }
 
 # Active session metadata
@@ -75,6 +77,7 @@ var _last_race_config: Dictionary = {
 	"ai_count": 2,
 	"powerups_enabled": true,
 	"family_catchup": false,
+	"kid_boost_kart_id": -1,
 }
 
 # Runtime state
@@ -89,6 +92,9 @@ var _frame_ms_smoothed: float = 16.67
 var _lan_ui_refresh_accum: float = 0.0
 var _lan_results_keepalive_accum: float = 0.0
 var _subsystems_initialized: bool = false
+var _last_voice_wrong_way: bool = false
+var _last_voice_final_lap: bool = false
+var _last_voice_callout_cue_id: String = ""
 
 # CLI modes
 var _smoke_test_active: bool = false
@@ -139,6 +145,8 @@ func _exit_tree() -> void:
 
 
 func _shutdown_audio() -> void:
+	if voice_coach != null:
+		voice_coach.shutdown()
 	if sound_synth != null:
 		if sound_synth.has_method("shutdown"):
 			sound_synth.call("shutdown")
@@ -256,6 +264,10 @@ func _init_subsystems() -> void:
 	sound_synth = SoundSynth.new()
 	sound_synth.name = "SoundSynth"
 	add_child(sound_synth)
+
+	voice_coach = VoiceCoach.new()
+	voice_coach.name = "VoiceCoach"
+	add_child(voice_coach)
 
 	camera_rig = CameraRig.new()
 	camera_rig.name = "CameraRig"
@@ -436,6 +448,8 @@ func enter_title() -> void:
 	hud_overlay.reset_touch_state()
 	hud_overlay.visible = false
 	sound_synth.stop_motor()
+	if voice_coach != null:
+		voice_coach.stop()
 
 	_setup_attract_mode()
 	state = AppState.TITLE
@@ -536,6 +550,13 @@ func start_lesson_session(lesson_id: int) -> void:
 
 	state = AppState.PLAYING_LESSON
 	_resume_play_state = AppState.PLAYING_LESSON
+	_last_voice_wrong_way = false
+	_last_voice_final_lap = false
+	_last_voice_callout_cue_id = ""
+	if voice_coach != null:
+		voice_coach.stop()
+		voice_coach.clear_cooldowns()
+		voice_coach.speak_cue("lesson%d_start" % _active_lesson_id)
 	sync_visuals_and_audio(0.0)
 
 
@@ -556,6 +577,9 @@ func start_race_session(config: Dictionary, start_countdown: bool = true) -> voi
 	var gov_idx: int = clampi(int(config.get("governor_idx", SimConstants.GovernorLevel.CRUISER)), 0, get_speed_cap_ceiling())
 	var powerups_on: bool = bool(config.get("powerups_enabled", true))
 	var family_catchup: bool = bool(config.get("family_catchup", parent_settings["family_catchup_default"]))
+	var kid_boost_id: int = int(config.get("kid_boost_kart_id", -1))
+	if kid_boost_id >= human_count:
+		kid_boost_id = -1
 
 	_last_race_config = {
 		"track_id": track_id,
@@ -565,6 +589,7 @@ func start_race_session(config: Dictionary, start_countdown: bool = true) -> voi
 		"ai_count": ai_count,
 		"powerups_enabled": powerups_on,
 		"family_catchup": family_catchup,
+		"kid_boost_kart_id": kid_boost_id,
 	}
 
 	world.setup_quick_race(track_id, human_count, ai_count, laps, start_countdown)
@@ -573,6 +598,7 @@ func start_race_session(config: Dictionary, start_countdown: bool = true) -> voi
 	world.powerups.enabled = powerups_on
 	world.powerups.set_allowed_powerups([])
 	world.set_family_catchup(family_catchup)
+	world.set_kid_boost_kart(kid_boost_id)
 
 	t12_input.auto_assign_slots(human_count, is_touch_mode_active())
 	last_frames = t12_input.poll_all()
@@ -589,6 +615,12 @@ func start_race_session(config: Dictionary, start_countdown: bool = true) -> voi
 
 	state = AppState.PLAYING_RACE
 	_resume_play_state = AppState.PLAYING_RACE
+	_last_voice_wrong_way = false
+	_last_voice_final_lap = false
+	_last_voice_callout_cue_id = ""
+	if voice_coach != null:
+		voice_coach.stop()
+		voice_coach.clear_cooldowns()
 	sync_visuals_and_audio(0.0)
 
 
@@ -599,6 +631,8 @@ func pause_game() -> void:
 	state = AppState.PAUSED
 	hud_overlay.reset_touch_state()
 	sound_synth.stop_motor()
+	if voice_coach != null:
+		voice_coach.stop()
 	if _resume_play_state == AppState.PLAYING_LAN and lan_multiplayer.role == LanMultiplayer.Role.CLIENT:
 		var neutral := T12Input.ControlFrame.new()
 		lan_multiplayer.send_control_frame(neutral, LanMultiplayer.INPUT_SEND_INTERVAL_SEC)
@@ -715,6 +749,9 @@ func normalize_parent_settings(raw: Dictionary) -> Dictionary:
 	elif raw.has("muted"):
 		out["audio_muted"] = bool(raw["muted"])
 
+	if raw.has("voice_coach_enabled"):
+		out["voice_coach_enabled"] = bool(raw["voice_coach_enabled"])
+
 	return out
 
 
@@ -734,11 +771,19 @@ func apply_parent_settings(new_settings: Dictionary, save_to_disk: bool = true) 
 		sound_synth.set_master_volume(float(parent_settings["audio_volume"]))
 		sound_synth.set_muted(bool(parent_settings["audio_muted"]))
 
+	if voice_coach != null:
+		voice_coach.set_enabled(bool(parent_settings.get("voice_coach_enabled", true)))
+		voice_coach.set_master_volume(float(parent_settings["audio_volume"]))
+		voice_coach.set_muted(bool(parent_settings["audio_muted"]))
+
 	if hud_overlay != null:
 		hud_overlay.set_touch_visible(is_touch_mode_active())
 
 	if menu_ui != null:
-		menu_ui.apply_parent_settings(parent_settings)
+		var ui_settings: Dictionary = parent_settings.duplicate(true)
+		if voice_coach != null:
+			ui_settings["voice_backend_label"] = voice_coach.get_backend_label()
+		menu_ui.apply_parent_settings(ui_settings)
 		if lesson_manager != null:
 			menu_ui.apply_progress_summary(lesson_manager.get_progress_summary())
 
@@ -907,10 +952,59 @@ func _consume_all_audio_events(include_lessons: bool) -> void:
 	var world_evs: Array[Dictionary] = world.drain_events()
 	if not world_evs.is_empty():
 		last_audio_events_consumed += sound_synth.consume_sim_events(world_evs)
+		_trigger_voice_from_events(world_evs)
 	if include_lessons and lesson_manager != null:
 		var lesson_evs: Array[Dictionary] = lesson_manager.drain_events()
 		if not lesson_evs.is_empty():
 			last_audio_events_consumed += sound_synth.consume_sim_events(lesson_evs)
+			_trigger_voice_from_events(lesson_evs)
+
+
+func _trigger_voice_from_events(evs: Array[Dictionary]) -> void:
+	if voice_coach == null or _smoke_test_active or _visual_driver != null:
+		return
+	for ev: Dictionary in evs:
+		var kind: String = String(ev.get("kind", ""))
+		if kind == "countdown_beep":
+			var extra: Variant = ev.get("extra", {})
+			var digit: int = int((extra as Dictionary).get("countdown_num", 0)) if extra is Dictionary else 0
+			if digit >= 1 and digit <= 3:
+				voice_coach.speak_cue("countdown_%d" % digit, "", "", "", true)
+		elif kind == "countdown_go":
+			voice_coach.speak_cue("countdown_go", "", "", "", true)
+		elif String(ev.get("vfx", "")) == "big_wheels_unlock":
+			var extra_bw: Variant = ev.get("extra", {})
+			var bw_tier: int = int((extra_bw as Dictionary).get("tier", 1)) if extra_bw is Dictionary else 1
+			voice_coach.speak_cue("mega_wheels" if bw_tier >= 2 else "big_wheels", "", "", "", true)
+		elif kind == "lesson_complete":
+			voice_coach.speak_cue("lesson_complete", "", "", "", true)
+
+
+func _update_voice_coach_gameplay() -> void:
+	if voice_coach == null or _smoke_test_active or _visual_driver != null or world == null:
+		return
+	var pk: KartPhysics.KartState = world.get_kart(_get_primary_kart_idx())
+	if pk == null:
+		return
+
+	if pk.is_wrong_way and world.race_state != SimConstants.RaceState.COUNTDOWN and world.race_state != SimConstants.RaceState.FINISHED:
+		if not _last_voice_wrong_way:
+			voice_coach.speak_cue("wrong_way")
+		_last_voice_wrong_way = true
+		return
+	_last_voice_wrong_way = false
+
+	if state == AppState.PLAYING_LESSON and _active_lesson_hud != null and not _active_lesson_hud.completed:
+		var cid: String = _active_lesson_hud.callout_cue_id
+		if cid != _last_voice_callout_cue_id:
+			_last_voice_callout_cue_id = cid
+			if not cid.is_empty():
+				voice_coach.speak_cue(cid, "", _active_lesson_hud.callout_sub, _active_lesson_hud.callout_color)
+	elif (state == AppState.PLAYING_RACE or state == AppState.PLAYING_LAN) and world.race_state == SimConstants.RaceState.RACING:
+		_last_voice_callout_cue_id = ""
+		if world.target_laps >= 2 and pk.lap == world.target_laps and not _last_voice_final_lap:
+			_last_voice_final_lap = true
+			voice_coach.speak_cue("final_lap")
 
 
 func _step_playing_lesson(dt: float) -> void:
@@ -922,6 +1016,7 @@ func _step_playing_lesson(dt: float) -> void:
 	world.step({0: p0}, dt)
 	_active_lesson_hud = lesson_manager.update(world, dt)
 	_consume_all_audio_events(true)
+	_update_voice_coach_gameplay()
 
 	if _active_lesson_hud != null and _active_lesson_hud.completed:
 		lesson_manager.save_progress(progress_path)
@@ -948,8 +1043,11 @@ func _step_playing_race(dt: float) -> void:
 
 	world.step(inputs_by_id, dt)
 	_consume_all_audio_events(false)
+	_update_voice_coach_gameplay()
 
 	if world.race_state == SimConstants.RaceState.FINISHED:
+		if voice_coach != null:
+			voice_coach.speak_cue("race_finish", "", "", "", true)
 		sound_synth.stop_motor()
 		hud_overlay.reset_touch_state()
 		hud_overlay.visible = false
@@ -1062,6 +1160,7 @@ func sync_visuals_and_audio(delta: float) -> void:
 	if is_playing_state():
 		hud_overlay.visible = true
 		var lesson_hud_arg: Variant = _active_lesson_hud if state == AppState.PLAYING_LESSON else null
+		var voice_state_arg: Dictionary = voice_coach.get_read_along_state() if voice_coach != null else {}
 		hud_overlay.update_hud(
 			world,
 			last_frames,
@@ -1069,8 +1168,12 @@ func sync_visuals_and_audio(delta: float) -> void:
 			_fps_smoothed,
 			_frame_ms_smoothed,
 			lesson_hud_arg,
-			is_touch_mode_active()
+			is_touch_mode_active(),
+			voice_state_arg
 		)
+		var base_vol: float = float(parent_settings.get("audio_volume", 0.75))
+		var duck_mult: float = 0.62 if (voice_coach != null and voice_coach.is_speaking()) else 1.0
+		sound_synth.set_master_volume(base_vol * duck_mult)
 		var pk: KartPhysics.KartState = world.get_kart(primary_idx)
 		if pk != null and world.race_state != SimConstants.RaceState.COUNTDOWN:
 			var max_spd: float = SimConstants.governor_max_speed(world.governor_index)
@@ -1225,6 +1328,15 @@ func _on_calibration_action(action: String, payload: Dictionary) -> void:
 			if dev_id >= 0:
 				_selected_cal_device_id = dev_id
 				_restart_wizard_for_device(_selected_cal_device_id, devices)
+		"toggle_ratcheted":
+			if _selected_cal_device_id >= 0:
+				calibration_wizard.toggle_ratcheted_throttle()
+		"toggle_invert_throttle":
+			if _selected_cal_device_id >= 0:
+				calibration_wizard.toggle_throttle_inverted()
+		"toggle_invert_steer":
+			if _selected_cal_device_id >= 0:
+				calibration_wizard.toggle_steer_inverted()
 	menu_ui.update_calibration(calibration_wizard, devices, _selected_cal_device_id)
 
 

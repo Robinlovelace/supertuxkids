@@ -91,6 +91,10 @@ class KartState:
 	var boost_pad_timer: float = 0.0
 	var magnet_target_id: int = -1
 
+	# Gold coins & Big Wheels progression
+	var coins: int = 0
+	var wheel_scale: float = 1.0
+
 	func forward_2d() -> Vector2:
 		return Vector2(cos(yaw), sin(yaw))
 
@@ -112,8 +116,28 @@ class KartState:
 	func is_slowed() -> bool:
 		return confetti_slow_timer > 0.0
 
+	func get_big_wheels_tier() -> int:
+		if coins >= SimConstants.MEGA_WHEELS_COINS:
+			return 2
+		if coins >= SimConstants.BIG_WHEELS_COINS:
+			return 1
+		return 0
+
+	func recompute_wheel_scale() -> void:
+		if coins >= SimConstants.MEGA_WHEELS_COINS:
+			wheel_scale = 2.20
+		elif coins >= SimConstants.BIG_WHEELS_COINS:
+			wheel_scale = 1.68 + 0.06 * float(coins - SimConstants.BIG_WHEELS_COINS)
+		else:
+			wheel_scale = 1.0 + 0.08 * float(maxi(coins, 0))
+
 	func get_speed_multiplier() -> float:
 		var mult: float = 1.0
+		var bw_tier: int = get_big_wheels_tier()
+		if bw_tier >= 2:
+			mult *= SimConstants.MEGA_WHEELS_SPEED_MULT
+		elif bw_tier == 1:
+			mult *= SimConstants.BIG_WHEELS_SPEED_MULT
 		if turbo_timer > 0.0:
 			mult = maxf(mult, SimConstants.TURBO_SPEED_MULT)
 		if boost_pad_timer > 0.0:
@@ -161,6 +185,8 @@ class KartState:
 		magnet_timer = 0.0
 		boost_pad_timer = 0.0
 		magnet_target_id = -1
+		coins = 0
+		wheel_scale = 1.0
 
 
 class ConeState:

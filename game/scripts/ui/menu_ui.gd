@@ -458,6 +458,8 @@ class DualGimbalPreviewWidget:
 			draw_rect(Rect2(Vector2(cx - 14.0, well.position.y), Vector2(28.0, well.size.y * 0.5)), Color(0.18, 0.82, 0.44, 0.26), true)
 			draw_rect(Rect2(Vector2(cx - 14.0, cy), Vector2(28.0, well.size.y * 0.5)), Color(0.96, 0.60, 0.14, 0.26), true)
 			draw_line(Vector2(well.position.x, cy), Vector2(well.end.x, cy), Color(0.80, 0.88, 0.96, 0.45), 1.2)
+			draw_string(font, Vector2(rect.position.x, well.position.y + 11.0), "FWD", HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, 9, Color(0.55, 0.96, 0.68, 0.85))
+			draw_string(font, Vector2(rect.position.x, well.end.y - 2.0), "REV", HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, 9, Color(1.0, 0.74, 0.36, 0.85))
 		else:
 			draw_rect(Rect2(Vector2(well.position.x, cy - 14.0), Vector2(well.size.x * 0.5, 28.0)), Color(0.15, 0.56, 0.98, 0.32), true)
 			draw_rect(Rect2(Vector2(cx, cy - 14.0), Vector2(well.size.x * 0.5, 28.0)), Color(0.98, 0.52, 0.12, 0.34), true)
@@ -494,6 +496,8 @@ var _parent_settings: Dictionary = {
 	"touch_gimbals_mode": "auto",
 	"audio_volume": 0.75,
 	"audio_muted": false,
+	"voice_coach_enabled": true,
+	"voice_backend_label": "",
 }
 
 # Title screen refs
@@ -517,6 +521,7 @@ var _rs_ai_count: int = 2
 var _rs_laps: int = 3
 var _rs_powerups_enabled: bool = true
 var _rs_family_catchup: bool = false
+var _rs_kid_boost_kart_id: int = -1
 var _rs_track_btns: Dictionary = {}  # track_id -> Button
 var _rs_gov_btns: Array[Button] = []
 var _rs_human_btns: Array[Button] = []
@@ -524,6 +529,7 @@ var _rs_ai_btns: Array[Button] = []
 var _rs_lap_btns: Dictionary = {}    # laps -> Button
 var _rs_powerups_btn: Button
 var _rs_catchup_btn: Button
+var _rs_kid_boost_btn: Button
 var _rs_cap_note_lbl: Label
 var _rs_ctrl_note_lbl: Label
 var _rs_connected_hid_count: int = 0
@@ -543,6 +549,10 @@ var _cal_progress_bar: ProgressBar
 var _cal_axis_bars: AxisBarsWidget
 var _cal_gimbal_preview: DualGimbalPreviewWidget
 var _cal_summary_lbl: Label
+var _cal_tweak_row: HBoxContainer
+var _cal_mode_btn: Button
+var _cal_inv_thr_btn: Button
+var _cal_inv_str_btn: Button
 var _cal_next_btn: Button
 var _cal_save_btn: Button
 
@@ -596,6 +606,8 @@ var _pc_touch_btns: Dictionary = {}  # "auto"|"on"|"off" -> Button
 var _pc_vol_slider: HSlider
 var _pc_vol_lbl: Label
 var _pc_mute_btn: Button
+var _pc_voice_btn: Button
+var _pc_voice_status_lbl: Label
 var _pc_reset_btn: Button
 var _pc_reset_armed: bool = false
 
@@ -722,6 +734,10 @@ func apply_parent_settings(settings: Dictionary) -> void:
 		_parent_settings["audio_volume"] = clampf(float(settings["audio_volume"]), 0.0, 1.0)
 	if settings.has("audio_muted"):
 		_parent_settings["audio_muted"] = bool(settings["audio_muted"])
+	if settings.has("voice_coach_enabled"):
+		_parent_settings["voice_coach_enabled"] = bool(settings["voice_coach_enabled"])
+	if settings.has("voice_backend_label"):
+		_parent_settings["voice_backend_label"] = String(settings["voice_backend_label"])
 
 	var cap: int = int(_parent_settings["speed_cap_ceiling"])
 	if _rs_governor_idx > cap:
@@ -843,6 +859,17 @@ func update_calibration(
 
 	_cal_next_btn.disabled = explicit_no_device
 	_cal_save_btn.disabled = explicit_no_device or ((not is_done) and (_cal_wizard_ref == null or _cal_wizard_ref.built_profile == null))
+
+	if _cal_tweak_row != null:
+		var show_tweaks: bool = (not explicit_no_device) and (is_done or step_idx == int(CalibrationWizard.Step.TEST_DRIVE))
+		_cal_tweak_row.visible = show_tweaks
+		if show_tweaks:
+			var is_ratch: bool = bool(st.get("ratcheted_throttle", false))
+			var is_inv_t: bool = bool(st.get("throttle_inverted", false))
+			var is_inv_s: bool = bool(st.get("steer_inverted", false))
+			_cal_mode_btn.text = "Mode: Ratcheted" if is_ratch else "Mode: Spring (Fwd/Rev)"
+			_cal_inv_thr_btn.text = "Throttle: Inverted" if is_inv_t else "Throttle: Normal"
+			_cal_inv_str_btn.text = "Steer: Inverted" if is_inv_s else "Steer: Normal"
 
 
 ## Live update hook for LAN lobby state (host code, IP, players, discovered rooms).
@@ -1517,6 +1544,21 @@ func _build_race_setup_screen() -> Control:
 	)
 	toggles_row.add_child(_rs_catchup_btn)
 
+	# Super Kid Boost (overpowered speed/accel handicap for a young racer!)
+	_rs_kid_boost_btn = _make_button("Super Kid Boost: OFF (Tap to make P1/P2/etc. SUPER OP!)", ACCENT_SLATE, 15, Vector2(0.0, 48.0))
+	_rs_kid_boost_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rs_kid_boost_btn.pressed.connect(func() -> void:
+		_click()
+		if _rs_kid_boost_kart_id < 0:
+			_rs_kid_boost_kart_id = 0
+		elif _rs_kid_boost_kart_id + 1 < _rs_human_count:
+			_rs_kid_boost_kart_id += 1
+		else:
+			_rs_kid_boost_kart_id = -1
+		_refresh_race_setup_buttons()
+	)
+	body.add_child(_rs_kid_boost_btn)
+
 	# Big Green GO RACE! CTA
 	var go_btn := _make_button("GO RACE!", ACCENT_GREEN, 24, Vector2(0.0, 62.0))
 	go_btn.pressed.connect(func() -> void:
@@ -1530,6 +1572,7 @@ func _build_race_setup_screen() -> Control:
 			"ai_count": mini(_rs_ai_count, 4 - _rs_human_count),
 			"powerups_enabled": _rs_powerups_enabled,
 			"family_catchup": _rs_family_catchup,
+			"kid_boost_kart_id": _rs_kid_boost_kart_id if _rs_kid_boost_kart_id < _rs_human_count else -1,
 		})
 	)
 	vbox.add_child(go_btn)
@@ -1687,6 +1730,36 @@ func _build_calibration_screen() -> Control:
 	_cal_summary_lbl.add_theme_font_size_override("font_size", 12)
 	_cal_summary_lbl.add_theme_color_override("font_color", TEXT_MUTED)
 	rv.add_child(_cal_summary_lbl)
+
+	# Quick Test Drive toggles (Spring vs Ratcheted, Invert Throttle, Invert Steer)
+	_cal_tweak_row = HBoxContainer.new()
+	_cal_tweak_row.add_theme_constant_override("separation", 6)
+	_cal_tweak_row.visible = false
+	rv.add_child(_cal_tweak_row)
+
+	_cal_mode_btn = _make_button("Mode: Spring (Fwd/Rev)", ACCENT_TEAL, 11, Vector2(0.0, 34.0))
+	_cal_mode_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cal_mode_btn.pressed.connect(func() -> void:
+		_click()
+		calibration_action.emit("toggle_ratcheted", {})
+	)
+	_cal_tweak_row.add_child(_cal_mode_btn)
+
+	_cal_inv_thr_btn = _make_button("Throttle: Normal", ACCENT_SLATE, 11, Vector2(0.0, 34.0))
+	_cal_inv_thr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cal_inv_thr_btn.pressed.connect(func() -> void:
+		_click()
+		calibration_action.emit("toggle_invert_throttle", {})
+	)
+	_cal_tweak_row.add_child(_cal_inv_thr_btn)
+
+	_cal_inv_str_btn = _make_button("Steer: Normal", ACCENT_SLATE, 11, Vector2(0.0, 34.0))
+	_cal_inv_str_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_cal_inv_str_btn.pressed.connect(func() -> void:
+		_click()
+		calibration_action.emit("toggle_invert_steer", {})
+	)
+	_cal_tweak_row.add_child(_cal_inv_str_btn)
 
 	# Bottom Actions: Back / Restart / Skip-Next / Save Profile
 	var actions := HBoxContainer.new()
@@ -2350,6 +2423,28 @@ func _build_parent_corner_screen() -> Control:
 	)
 	aud_ctrl.add_child(_pc_mute_btn)
 
+	# 6b. Voice Coach & Read-Along Captions
+	var vc_row := _make_setting_row(
+		"Voice Coach & Read-Along",
+		"Speaks short sight-word cues with word-by-word highlighting (optional voice pack or OS voice)."
+	)
+	list.add_child(vc_row["panel"] as Control)
+	var vc_ctrl: HBoxContainer = vc_row["controls"] as HBoxContainer
+
+	_pc_voice_status_lbl = Label.new()
+	_pc_voice_status_lbl.text = "Native OS Voice"
+	_pc_voice_status_lbl.add_theme_font_size_override("font_size", 11)
+	_pc_voice_status_lbl.add_theme_color_override("font_color", Color(0.62, 0.88, 1.0))
+	vc_ctrl.add_child(_pc_voice_status_lbl)
+
+	_pc_voice_btn = _make_button("ON", ACCENT_GREEN, 14, Vector2(118.0, 38.0))
+	_pc_voice_btn.pressed.connect(func() -> void:
+		_click()
+		_parent_settings["voice_coach_enabled"] = not bool(_parent_settings["voice_coach_enabled"])
+		_emit_parent_settings()
+	)
+	vc_ctrl.add_child(_pc_voice_btn)
+
 	# 7. Reset Progress (safe 2-click confirmation)
 	var rst_row := _make_setting_row(
 		"Reset Driving School Progress",
@@ -2465,6 +2560,8 @@ func _populate_race_setup(context: Dictionary) -> void:
 		_rs_family_catchup = bool(context["family_catchup"])
 	elif context.has("party_mode"):
 		_rs_family_catchup = bool(_parent_settings["family_catchup_default"])
+	if context.has("kid_boost_kart_id"):
+		_rs_kid_boost_kart_id = int(context["kid_boost_kart_id"])
 	if context.has("connected_hid_count"):
 		_rs_connected_hid_count = maxi(int(context["connected_hid_count"]), 0)
 	else:
@@ -2530,6 +2627,21 @@ func _refresh_race_setup_buttons() -> void:
 		else "Family Catch-Up: OFF"
 	)
 	_style_button(_rs_catchup_btn, ACCENT_GREEN if _rs_family_catchup else ACCENT_SLATE, _rs_family_catchup)
+
+	if _rs_kid_boost_kart_id >= _rs_human_count:
+		_rs_kid_boost_kart_id = -1
+	if _rs_kid_boost_btn != null:
+		if _rs_kid_boost_kart_id >= 0:
+			var p_names: Array[String] = ["Tux", "Penny", "Wilber", "Puffy"]
+			var pname: String = p_names[posmod(_rs_kid_boost_kart_id, p_names.size())]
+			_rs_kid_boost_btn.text = "Super Kid Boost: P%d %s (SUPER OP! +45%% speed, slower rivals, no confetti slow)" % [
+				_rs_kid_boost_kart_id + 1,
+				pname,
+			]
+			_style_button(_rs_kid_boost_btn, ACCENT_ORANGE, true)
+		else:
+			_rs_kid_boost_btn.text = "Super Kid Boost: OFF (Click to give a kid a SUPER OP kart!)"
+			_style_button(_rs_kid_boost_btn, ACCENT_SLATE, false)
 
 	if _rs_ctrl_note_lbl != null:
 		if _rs_human_count <= 1:
@@ -2766,6 +2878,14 @@ func _refresh_parent_corner_ui() -> void:
 	var muted: bool = bool(_parent_settings["audio_muted"])
 	_pc_mute_btn.text = "MUTED" if muted else "Sound ON"
 	_style_button(_pc_mute_btn, ACCENT_RED if muted else ACCENT_TEAL, muted)
+
+	if _pc_voice_btn != null:
+		var vc_on: bool = bool(_parent_settings.get("voice_coach_enabled", true))
+		_pc_voice_btn.text = "ON" if vc_on else "OFF"
+		_style_button(_pc_voice_btn, ACCENT_GREEN if vc_on else ACCENT_SLATE, vc_on)
+	if _pc_voice_status_lbl != null:
+		var blbl: String = String(_parent_settings.get("voice_backend_label", ""))
+		_pc_voice_status_lbl.text = blbl if not blbl.is_empty() else "Optional Pack / OS Voice"
 
 	if not _pc_reset_armed:
 		_pc_reset_btn.text = "Reset Progress"

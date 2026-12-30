@@ -147,6 +147,15 @@ const BOOST_PAD_DURATION: float = 1.0
 const BOOST_PAD_SPEED_MULT: float = 1.25
 const BOOST_PAD_RADIUS: float = 1.8
 
+# Gold Coins & Big Wheels upgrade system (collect coins -> giant monster wheels!)
+const COIN_COUNT_PER_TRACK: int = 18
+const COIN_PICKUP_RADIUS: float = 1.65
+const COIN_RESPAWN_TIME: float = 5.5
+const BIG_WHEELS_COINS: int = 5
+const MEGA_WHEELS_COINS: int = 10
+const BIG_WHEELS_SPEED_MULT: float = 1.14
+const MEGA_WHEELS_SPEED_MULT: float = 1.24
+
 # Race rules, wrong-way detection, and catch-up tuning
 const COUNTDOWN_DURATION: float = 3.0
 const DEFAULT_LAPS: int = 3
@@ -159,6 +168,10 @@ const WRONG_WAY_MIN_SPEED: float = 0.6
 
 const FAMILY_CATCHUP_MULT: float = 1.08
 const FAMILY_CATCHUP_MIN_GAP_M: float = 2.0
+
+# Optional Super Kid Boost handicap for young players in races/multiplayer
+const KID_BOOST_SPEED_MULT: float = 1.45
+const KID_BOOST_RIVAL_SCALE: float = 0.80
 
 # AI buddy names and STK-inspired gentle rubber-banding
 const AI_BUDDY_NAMES: Array[String] = ["Penny", "Wilber", "Puffy", "Konqi"]
