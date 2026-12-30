@@ -127,6 +127,18 @@ func _ready() -> void:
 	_setup_audio_players()
 
 
+func _exit_tree() -> void:
+	_audio_active = false
+	_motor_playback = null
+	_sfx_playback = null
+	if _motor_player != null:
+		_motor_player.stop()
+		_motor_player.stream = null
+	if _sfx_player != null:
+		_sfx_player.stop()
+		_sfx_player.stream = null
+
+
 func _process(_delta: float) -> void:
 	if not _audio_active:
 		return
