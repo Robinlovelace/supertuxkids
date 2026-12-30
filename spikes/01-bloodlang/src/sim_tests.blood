@@ -1,0 +1,215 @@
+namespace skk
+
+test "signal conditioning 5-stage T12 pipeline" {
+    let cfg = AxisConfig.default_steer()
+    // Inside 6% deadzone -> exact 0.0
+    assert condition_axis(0.0, cfg) == 0.0
+    assert condition_axis(0.059, cfg) == 0.0
+    assert condition_axis(-0.059, cfg) == 0.0
+
+    // Full deflection -> exact +/-1.0
+    assert std.f32.abs(condition_axis(1.0, cfg) - 1.0) < 0.0001
+    assert std.f32.abs(condition_axis(-1.0, cfg) + 1.0) < 0.0001
+
+    // Mid deflection with 6% deadzone + 30% cubic expo softens centre
+    let mid = condition_axis(0.53, cfg)
+    // rescaled x = (0.53 - 0.06) / 0.94 = 0.5; expo = 0.7*0.5 + 0.3*0.125 = 0.3875
+    assert std.f32.abs(mid - 0.3875) < 0.001
+
+    // Inversion + asymmetric calibration trim
+    let inv_cfg = AxisConfig {
+        min_val: -0.9,
+        center_val: 0.1,
+        max_val: 0.9,
+        deadzone: 0.06,
+        expo: 0.30,
+        dual_rate: 1.0,
+        invert: true,
+    }
+    assert condition_axis(0.1, inv_cfg) == 0.0
+    assert std.f32.abs(condition_axis(0.9, inv_cfg) + 1.0) < 0.0001
+    assert std.f32.abs(condition_axis(-0.9, inv_cfg) - 1.0) < 0.0001
+}
+
+test "orientation classification and car-relative flip maths" {
+    // South-facing stationary camera looks +Y: cam_fwd = (0, 1)
+    let (c_away, d_away) = classify_orientation(std.f32.HALF_PI, 0.0, 1.0)
+    assert c_away == ORIENT_AWAY
+    assert d_away > 0.99
+
+    let (c_side, d_side) = classify_orientation(0.0, 0.0, 1.0)
+    assert c_side == ORIENT_SIDEWAYS
+    assert std.f32.abs(d_side) < 0.01
+
+    let (c_toward, d_toward) = classify_orientation(-std.f32.HALF_PI, 0.0, 1.0)
+    assert c_toward == ORIENT_TOWARD_FLIP
+    assert d_toward < -0.99
+
+    // Verify authentic car-relative Ackermann steering flip:
+    // 1) Heading AWAY (+Y, yaw = +pi/2): steering RIGHT (+1.0) moves kart SCREEN-RIGHT (+X)
+    let gov = governor_profile(1u32)
+    let k_away = Kart.spawn(18.0, -2.0, std.f32.HALF_PI)
+    for _ in 0u64..30u64 {
+        step_kart(mut k_away, 1.0, 1.0, gov, 0u32)
+    }
+    assert k_away.x > 18.2
+
+    // 2) Heading TOWARD (-Y, yaw = -pi/2): steering RIGHT (+1.0) moves kart SCREEN-LEFT (-X)
+    let k_toward = Kart.spawn(-18.0, 2.0, -std.f32.HALF_PI)
+    for _ in 0u64..30u64 {
+        step_kart(mut k_toward, 1.0, 1.0, gov, 0u32)
+    }
+    assert k_toward.x < -18.2
+}
+
+test "speed governor caps forward and reverse speeds accurately" {
+    let caps: [f32; 4] = [4.5, 7.5, 11.5, 15.5]
+    for lvl in 0u64..4u64 {
+        let gov = governor_profile(lvl.to_u32())
+        let k = Kart.spawn(-8.0, -9.0, 0.0)
+        // Drive straight along south straight (reset x to stay on straight)
+        for _ in 0u64..180u64 {
+            k.x = 0.0
+            k.y = -9.0
+            step_kart(mut k, 1.0, 0.0, gov, 0u32)
+        }
+        assert std.f32.abs(k.speed - caps[lvl]) < 0.05
+
+        // Reverse cap is 50% of forward cap
+        let kr = Kart.spawn(0.0, -9.0, 0.0)
+        for _ in 0u64..180u64 {
+            kr.x = 0.0
+            kr.y = -9.0
+            step_kart(mut kr, -1.0, 0.0, gov, 0u32)
+        }
+        assert std.f32.abs(kr.speed + caps[lvl] * 0.5) < 0.05
+    }
+}
+
+test "soft foam borders bounce and glide without snagging or sticking" {
+    let gov = governor_profile(1u32)
+    // Drive nearly nose-first directly into the south outer wall (-Y) while holding full throttle
+    let k = Kart.spawn(0.0, -10.0, -std.f32.HALF_PI + 0.05)
+    for _ in 0u64..180u64 {
+        step_kart(mut k, 1.0, 0.0, gov, 0u32)
+        // Must remain inside the outer foam corridor at all times
+        let hit = track_wall_query(0u32, k.x, k.y, KART_RADIUS)
+        assert hit.penetration < 0.01
+    }
+    // Must have bounced, aligned along the wall tangent, and kept moving cleanly
+    assert k.wall_hits >= 1u32
+    assert k.speed > 2.0
+    assert std.f32.hypot(k.x - 0.0, k.y + 10.0) > 4.0
+
+    // Also test inner island wall (+Y from south straight)
+    let ki = Kart.spawn(0.0, -7.0, std.f32.HALF_PI - 0.05)
+    for _ in 0u64..180u64 {
+        step_kart(mut ki, 1.0, 0.0, gov, 0u32)
+        let hit = track_wall_query(0u32, ki.x, ki.y, KART_RADIUS)
+        assert hit.penetration < 0.01
+    }
+    assert ki.wall_hits >= 1u32
+    assert ki.speed > 2.0
+}
+
+test "ordered anti-cheat checkpoints prevent backing over start line" {
+    let k = Kart.spawn(-0.5, -9.0, 0.0)
+    // Backing over start line then crossing forward must NOT count a lap
+    k.x = 0.5
+    update_checkpoints(mut k, -0.5, -9.0, 0u32)
+    assert k.laps == 0u32
+    assert k.cp_count == 0u32
+
+    k.x = -0.5
+    update_checkpoints(mut k, 0.5, -9.0, 0u32)
+    assert k.laps == 0u32
+
+    // Skipping CP2 (East -> West -> Start) must NOT count a lap
+    k.x = 18.0
+    k.y = 0.5
+    update_checkpoints(mut k, 18.0, -0.5, 0u32) // CP1
+    assert k.cp_count == 1u32
+
+    k.x = -18.0
+    k.y = -0.5
+    update_checkpoints(mut k, -18.0, 0.5, 0u32) // CP3 without CP2
+    assert k.cp_count == 1u32
+
+    // Now cross CP2 (North) -> CP3 (West) -> CP0 (Start/Finish) in order
+    k.lap_timer = 12.5
+    k.x = -0.5
+    k.y = 9.0
+    update_checkpoints(mut k, 0.5, 9.0, 0u32) // CP2
+    assert k.cp_count == 2u32
+
+    k.x = -18.0
+    k.y = -0.5
+    update_checkpoints(mut k, -18.0, 0.5, 0u32) // CP3
+    assert k.cp_count == 3u32
+
+    k.x = 0.5
+    k.y = -9.0
+    update_checkpoints(mut k, -0.5, -9.0, 0u32) // CP0 completes lap!
+    assert k.laps == 1u32
+    assert k.cp_count == 0u32
+    assert std.f32.abs(k.last_lap_time - 12.5) < 0.001
+    assert std.f32.abs(k.best_lap_time - 12.5) < 0.001
+}
+
+test "AI pace kart completes an oval lap and virtual T12 harness steps WASM ABI" {
+    let h = skk_new()
+    assert skk_abi_version() == 1u32
+    assert skk_snapshot_len() == 48u32
+
+    // Step 1200 ticks (20 seconds) with virtual T12 stick inside deadzone (0.04) -> player stays at rest while AI completes a lap
+    for _ in 0u64..1200u64 {
+        skk_step(h, 0.0, 0.0, 0.04, -0.04, 1u32, 0.0, 0.0, 0u32)
+    }
+    let snap = Vec.filled<f32>(48u64, 0.0)
+    let written = skk_snapshot(h, mut snap)
+    assert written == 48u32
+    // Player stayed completely still inside 6% deadzone
+    assert std.f32.abs(snap[3]) < 0.001
+    assert snap[18] == 0.0
+    assert snap[19] == 0.0
+    // AI pace kart completed at least 1 full lap cleanly
+    assert snap[40] >= 1.0
+
+    // Now push virtual T12 throttle to +0.8 and steer to +0.5 for 60 ticks
+    for _ in 0u64..60u64 {
+        skk_step(h, 0.0, 0.0, 0.8, 0.5, 1u32, 0.0, 0.0, 0u32)
+    }
+    let _ = skk_snapshot(h, mut snap)
+    assert snap[3] > 4.0
+    assert snap[43] == 1.0 // input_source == T12/HID Gamepad
+    skk_free(h)
+}
+
+test "camera mode cycling and figure-8 track toggle" {
+    let h = skk_new()
+    let snap = Vec.filled<f32>(48u64, 0.0)
+    let _ = skk_snapshot(h, mut snap)
+    assert snap[27] == 0.0 // Fixed Overhead
+    assert snap[41] == 0.0 // Oval
+
+    skk_cycle_camera(h)
+    let _ = skk_snapshot(h, mut snap)
+    assert snap[27] == 1.0 // Elevated Driver's Stand
+
+    skk_cycle_camera(h)
+    let _ = skk_snapshot(h, mut snap)
+    assert snap[27] == 2.0 // Chase Cam
+
+    skk_cycle_camera(h)
+    let _ = skk_snapshot(h, mut snap)
+    assert snap[27] == 0.0 // Wraps back to Fixed Overhead
+
+    skk_toggle_track(h)
+    for _ in 0u64..120u64 {
+        skk_step(h, 0.8, 0.0, 0.0, 0.0, 0u32, 0.0, 0.0, 0u32)
+    }
+    let _ = skk_snapshot(h, mut snap)
+    assert snap[41] == 1.0 // Figure-8 active
+    assert snap[3] > 1.5
+    skk_free(h)
+}

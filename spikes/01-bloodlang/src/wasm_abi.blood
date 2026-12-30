@@ -1,0 +1,154 @@
+namespace skk
+
+// Crisp WASM / C ABI exported by `blood build --release --emit cdylib`
+// for both `wasm32-unknown-unknown` (web host) and `android-arm64` (libskk.so).
+
+@export("skk_abi_version")
+pub fn skk_abi_version() -> u32 {
+    1u32
+}
+
+@export("skk_snapshot_len")
+pub fn skk_snapshot_len() -> u32 {
+    SNAPSHOT_LEN.to_u32()
+}
+
+@export("skk_new")
+pub fn skk_new() -> u64 {
+    std.hot.box_new<GameState>(move GameState.new())
+}
+
+@export("skk_free")
+pub fn skk_free(h: u64) {
+    let _ = std.hot.try_box_drop<GameState>(h)
+}
+
+@export("skk_reset")
+pub fn skk_reset(h: u64) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        reset_positions(mut s)
+    }
+}
+
+@export("skk_set_camera")
+pub fn skk_set_camera(h: u64, mode: u32) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        set_camera_mode(mut s, mode)
+    }
+}
+
+@export("skk_cycle_camera")
+pub fn skk_cycle_camera(h: u64) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        cycle_camera_mode(mut s)
+    }
+}
+
+@export("skk_set_governor")
+pub fn skk_set_governor(h: u64, level: u32) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        set_governor_level(mut s, level)
+    }
+}
+
+@export("skk_cycle_governor")
+pub fn skk_cycle_governor(h: u64) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        cycle_governor_level(mut s)
+    }
+}
+
+@export("skk_toggle_track")
+pub fn skk_toggle_track(h: u64) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        toggle_track_mode(mut s)
+    }
+}
+
+@export("skk_configure_axis")
+pub fn skk_configure_axis(
+    h: u64,
+    axis_id: u32,
+    min_val: f32,
+    center_val: f32,
+    max_val: f32,
+    deadzone: f32,
+    expo: f32,
+    invert: u32,
+) {
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        let cfg = AxisConfig {
+            min_val: min_val,
+            center_val: center_val,
+            max_val: max_val,
+            deadzone: deadzone,
+            expo: expo,
+            dual_rate: 1.0,
+            invert: invert != 0u32,
+        }
+        if axis_id == 0u32 {
+            s.throttle_cfg = cfg
+        } else {
+            s.steer_cfg = cfg
+        }
+    }
+}
+
+@export("skk_step")
+pub fn skk_step(
+    h: u64,
+    kb_throttle: f32,
+    kb_steer: f32,
+    raw_joy_throttle: f32,
+    raw_joy_steer: f32,
+    joy_active: u32,
+    touch_throttle: f32,
+    touch_steer: f32,
+    touch_active: u32,
+) {
+    let inp = StepInput {
+        kb_throttle: kb_throttle,
+        kb_steer: kb_steer,
+        raw_joy_throttle: raw_joy_throttle,
+        raw_joy_steer: raw_joy_steer,
+        joy_active: joy_active != 0u32,
+        touch_throttle: touch_throttle,
+        touch_steer: touch_steer,
+        touch_active: touch_active != 0u32,
+    }
+    let _ = std.hot.try_with_box_mut<GameState, ()>(h) { mut s =>
+        step_game(mut s, inp)
+    }
+}
+
+@export("skk_snapshot")
+pub fn skk_snapshot(h: u64, mut out: [f32]) -> u32 {
+    let taken = std.hot.try_box_take<GameState>(h)
+    if taken is .Some(s) {
+        let written = write_snapshot(s, mut out)
+        let _ = std.hot.try_box_put<GameState>(h, move s)
+        written
+    } else {
+        0u32
+    }
+}
+
+/// Writes `count` evenly spaced track centreline samples as [x, y, tx, ty] quads (4 * count floats).
+@export("skk_track_samples")
+pub fn skk_track_samples(track_mode: u32, count: u32, mut out: [f32]) -> u32 {
+    let n = count.to_u64()
+    if n == 0u64 || out.len() < n * 4u64 {
+        return 0u32
+    }
+    let nf = count.to_f32()
+    for i in 0u64..n {
+        let u = i.to_f32() / nf
+        let sample = track_sample(track_mode, u)
+        let base = i * 4u64
+        out[base] = sample.x
+        out[base + 1u64] = sample.y
+        out[base + 2u64] = sample.tx
+        out[base + 3u64] = sample.ty
+    }
+    (n * 4u64).to_u32()
+}

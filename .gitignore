@@ -17,6 +17,9 @@ obj/
 *.rpm
 *.AppImage
 *.flatpak
+*.pck
+*.wasm
+!spikes/01-bloodlang/web/skk.wasm
 
 # Rust / Cargo
 target/
@@ -29,6 +32,8 @@ node_modules/
 .vite/
 .parcel-cache/
 .turbo/
+.cache/
+*.tsbuildinfo
 pkg/
 wasm-pkg/
 
@@ -36,10 +41,14 @@ wasm-pkg/
 zig-cache/
 .zig-cache/
 zig-out/
+zig-pkg/
 
-# Bloodlang
+# Bloodlang / ORC BLOOD
 .blood/
 *.blood-cache
+.orc/
+publish/
+publish.html
 
 # C / C++ / CMake
 CMakeFiles/
@@ -90,6 +99,7 @@ coverage/
 *.lcov
 *.log
 *.tmp
+*.png.tmp
 
 # Secrets and local environment
 .env

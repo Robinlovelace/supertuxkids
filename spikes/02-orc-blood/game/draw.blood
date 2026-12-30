@@ -1,0 +1,857 @@
+/// 3D scene rendering (3 camera modes, Backyard Driveway Oval, foam bumpers, checkpoints,
+/// timber driver's stand, expressive player & AI karts with headlights and Blue/Orange turn
+/// arrows) plus live RC trainer dual-stick gimbal HUD (`p.words`).
+namespace game
+
+@derive(Copy, Eq, Show)
+pub enum CamMode {
+    Overhead
+    DriverStand
+    Chase
+}
+
+pub fn cam_mode_index(c: CamMode) -> u32 {
+    match c { .Overhead => 0, .DriverStand => 1, .Chase => 2 }
+}
+
+pub fn cam_mode_next(c: CamMode) -> CamMode {
+    match c { .Overhead => .DriverStand, .DriverStand => .Chase, .Chase => .Overhead }
+}
+
+pub fn cam_mode_label(c: CamMode) -> str {
+    match c { .Overhead => "OVERHEAD", .DriverStand => "DRIVER STAND", .Chase => "CHASE CAM" }
+}
+
+pub fn cam_mode_word(c: CamMode) -> str {
+    match c { .Overhead => "overhead", .DriverStand => "driver_stand", .Chase => "chase" }
+}
+
+/// Computes the active 3D camera with interpolation (`between` in [0, 1]).
+pub fn compute_camera(g: Play, between: f32) -> kit.Camera {
+    let b = between.clamp(0.0, 1.0)
+    let px = g.player.prev_x + (g.player.x - g.player.prev_x) * b
+    let pz = g.player.prev_z + (g.player.z - g.player.prev_z) * b
+    let pyaw = g.player.prev_yaw + kit.turn_between(g.player.prev_yaw, g.player.yaw) * b
+
+    match g.cam_mode {
+        .Overhead => {
+            // Stationary 70-deg downward high-angle view along South edge looking North (-Z),
+            // framing 100% of the 42.5 x 24.5 m oval plus the full RC Driver's Stand landmark.
+            kit.camera(kit.vec3(0.0, 46.5, 20.2), kit.vec3(0.0, 0.0, 1.8), 36.5)
+        }
+        .DriverStand => {
+            // Stationary world-anchored rostrum on the South edge (~9.5 m height), gently
+            // panning its look-at target and subtle zoom within tight track bounds.
+            let stand_pos = kit.vec3(0.0, 9.6, 16.4)
+            let target_x = (px * 0.42).clamp(-10.0, 10.0)
+            let target_z = (pz * 0.45 - 0.5).clamp(-6.5, 5.5)
+            let dist = ((px - stand_pos.x) * (px - stand_pos.x) + (pz - stand_pos.z) * (pz - stand_pos.z)).sqrt()
+            let lens = (45.0 - (dist - 14.0) * 0.28).clamp(37.0, 48.0)
+            kit.camera(stand_pos, kit.vec3(target_x, 0.4, target_z), lens)
+        }
+        .Chase => {
+            // Behind-the-kart compare-and-verify camera (distance 4.6 m, height 2.3 m, smooth yaw).
+            let cyaw = g.chase_yaw_prev + kit.turn_between(g.chase_yaw_prev, g.chase_yaw) * b
+            let fwd = kart_forward(cyaw)
+            let from = kit.vec3(px - fwd.x * 4.6, 2.3, pz - fwd.z * 4.6)
+            let to = kit.vec3(px + fwd.x * 2.5, 0.55, pz + fwd.z * 2.5)
+            let _ = pyaw
+            kit.camera(from, to, 50.0)
+        }
+    }
+}
+
+/// Renders the entire sunlit Backyard Driveway Oval, props, karts, and RC HUD.
+pub fn draw_scene(g: Play, mut p: kit.Picture) {
+    let cam = compute_camera(g, p.between)
+    p.camera = cam
+
+    // Bright sunlit backyard atmosphere (tuned for crisp contrast and soft shadows).
+    p.sun = kit.vec3(0.55, 0.86, 0.42)
+    p.sun_color = kit.rgb(0xFFEDD2)
+    p.sky = kit.rgb(0x4A88D0)
+    p.horizon = kit.rgb(0xC6DFF2)
+    p.shade = 0.46
+    p.clouds = 0.30
+    p.exposure = 1.18
+    p.bloom = 0.85
+    p.haze = 240.0
+
+    draw_ground_and_track(g, mut p)
+    draw_checkpoints(g, mut p)
+    draw_drivers_stand(mut p)
+    draw_backyard_surroundings(mut p)
+
+    // Orientation classification relative to camera's horizontal forward direction.
+    let cam_fwd = cam.ahead.level().unit_or(kit.AHEAD)
+    let orient = classify_orientation(g.player.yaw, cam_fwd)
+
+    // Draw player kart (Racing Red) and AI pace kart (Royal Purple).
+    draw_kart(
+        mut p,
+        g.player,
+        p.between,
+        kit.rgb(0xE0362F),
+        kit.rgb(0xF6F4EC),
+        kit.rgb(0xFFE038),
+        g.show_aids,
+        g.stick_steer,
+        orient == .TowardFlip,
+        true,
+    )
+    draw_kart(
+        mut p,
+        g.ai,
+        p.between,
+        kit.rgb(0x8838B8),
+        kit.rgb(0xF0EBF6),
+        kit.rgb(0x42D8C8),
+        g.show_aids,
+        g.ai_steer,
+        false,
+        false,
+    )
+
+    draw_hud(mut p.words, g, orient)
+}
+
+priv fn draw_ground_and_track(g: Play, mut p: kit.Picture) {
+    // Expansive green backyard lawn.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: kit.vec3(0.0, -0.25, 0.0),
+        size: kit.vec3(110.0, 0.5, 90.0),
+        color: kit.rgb(0x558B3E),
+        rough: 0.92,
+        stuff: .Grass,
+        casts: false,
+    })
+
+    // Manicured lighter grass island inside the oval for extra figure-ground contrast.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: kit.vec3(0.0, 0.005, 0.0),
+        size: kit.vec3(18.0, 0.02, 11.2),
+        color: kit.rgb(0x649E48),
+        rough: 0.90,
+        stuff: .Grass,
+        casts: false,
+    })
+    for side in [-9.0f32, 9.0f32] {
+        p.add(kit.Thing {
+            shape: .Cylinder,
+            at: kit.vec3(side, 0.005, 0.0),
+            size: kit.vec3(11.2, 0.02, 11.2),
+            color: kit.rgb(0x649E48),
+            rough: 0.90,
+            stuff: .Grass,
+            casts: false,
+        })
+    }
+
+    // Paved Backyard Driveway Oval mesh (Shape.Own(0)) with subtle stone asphalt texture.
+    p.add(kit.Thing {
+        shape: .Own(MESH_ROAD),
+        at: kit.vec3(0.0, 0.0, 0.0),
+        color: kit.rgb(0xEAEAE6),
+        rough: 0.84,
+        stuff: .Stone,
+        casts: false,
+    })
+
+    // Painted checkered Start/Finish line at South straight (x = 0, z = +9.0).
+    let rows: u32 = 2
+    let cols: u32 = 10
+    let cell_w: f32 = 0.55
+    let cell_d: f32 = 0.60
+    for r in 0..rows {
+        for c in 0..cols {
+            let white = (r + c) % 2 == 0
+            let cx = (r.to_f32() - 0.5) * cell_w
+            let cz = TURN_RADIUS + (c.to_f32() - (cols.to_f32() - 1.0) * 0.5) * cell_d
+            p.add(kit.Thing {
+                shape: .Box,
+                at: kit.vec3(cx, 0.045, cz),
+                size: kit.vec3(cell_w, 0.015, cell_d),
+                color: if white { kit.rgb(0xF0ECE4) } else { kit.rgb(0x1E2228) },
+                rough: 0.72,
+                casts: false,
+            })
+        }
+    }
+
+    // Alternating red & white soft foam bumper rails around BOTH outer and inner borders.
+    let outer_segs: u32 = 56
+    for i in 0..outer_segs {
+        let s0 = i.to_f32() / outer_segs.to_f32()
+        let s1 = (i + 1).to_f32() / outer_segs.to_f32()
+        let (x0, z0, _, _) = oval_point(s0, ROAD_HALF + 0.24)
+        let (x1, z1, _, _) = oval_point(s1, ROAD_HALF + 0.24)
+        draw_foam_segment(mut p, x0, z0, x1, z1, i % 2 == 0)
+    }
+
+    let inner_segs: u32 = 34
+    for i in 0..inner_segs {
+        let s0 = i.to_f32() / inner_segs.to_f32()
+        let s1 = (i + 1).to_f32() / inner_segs.to_f32()
+        let (x0, z0, _, _) = oval_point(s0, -(ROAD_HALF + 0.24))
+        let (x1, z1, _, _) = oval_point(s1, -(ROAD_HALF + 0.24))
+        draw_foam_segment(mut p, x0, z0, x1, z1, i % 2 == 1)
+    }
+
+    // Backyard orange training cones placed cleanly on the inner grass island apexes.
+    let cones = [
+        kit.vec3(-8.5, 0.02, 4.4),
+        kit.vec3(0.0, 0.02, 4.4),
+        kit.vec3(8.5, 0.02, 4.4),
+        kit.vec3(-8.5, 0.02, -4.4),
+        kit.vec3(0.0, 0.02, -4.4),
+        kit.vec3(8.5, 0.02, -4.4),
+    ]
+    for c in cones {
+        p.add(kit.Thing {
+            shape: .Own(MESH_CONE),
+            at: c,
+            color: kit.rgb(0xFFFFFF),
+            rough: 0.55,
+        })
+    }
+    let _ = g
+}
+
+priv fn draw_foam_segment(mut p: kit.Picture, x0: f32, z0: f32, x1: f32, z1: f32, is_red: bool) {
+    let dx = x1 - x0
+    let dz = z1 - z0
+    let seg_len = (dx * dx + dz * dz).sqrt()
+    let yaw = kit.yaw_of(kit.vec3(dx, 0.0, dz))
+    let col = if is_red { kit.rgb(0xDC3830) } else { kit.rgb(0xEAE6DC) }
+    p.add(kit.Thing {
+        shape: .Own(MESH_BUMPER),
+        at: kit.vec3((x0 + x1) * 0.5, 0.26, (z0 + z1) * 0.5),
+        size: kit.vec3(0.50, 0.50, seg_len * 0.96),
+        turn: kit.turn_about(kit.UP, yaw),
+        color: col,
+        rough: 0.62,
+    })
+}
+
+priv fn draw_checkpoints(g: Play, mut p: kit.Picture) {
+    let t = g.steps.to_f32() * kit.STEP
+    let pulse = 0.5 + 0.5 * (t * 5.0).sin()
+
+    // 4 ordered checkpoint gates:
+    //   0: East  (+18,  0), gate spans along X (inner +14.75 .. outer +21.25)
+    //   1: North (  0, -9), gate spans along Z (inner -5.75  .. outer -12.25)
+    //   2: West  (-18,  0), gate spans along X (inner -14.75 .. outer -21.25)
+    //   3: South (  0, +9), Start/Finish gate spans along Z (inner +5.75 .. outer +12.25)
+    let gates = [
+        (kit.vec3(18.0, 0.0, 0.0),  kit.vec3(1.0, 0.0, 0.0), 0u32),
+        (kit.vec3(0.0,  0.0, -9.0), kit.vec3(0.0, 0.0, -1.0), 1u32),
+        (kit.vec3(-18.0, 0.0, 0.0), kit.vec3(-1.0, 0.0, 0.0), 2u32),
+        (kit.vec3(0.0,  0.0, 9.0),  kit.vec3(0.0, 0.0, 1.0), 3u32),
+    ]
+
+    for (mid, radial, idx) in gates {
+        let cleared = idx < g.progress.cp_next
+        let active = idx == g.progress.cp_next
+        let beacon_col = if cleared {
+            kit.rgb(0x38E088)
+        } else if active {
+            kit.rgb(0xFFCA28)
+        } else {
+            kit.rgb(0xA4B2C2)
+        }
+        let beacon_glow = if active { 1.8 + 1.4 * pulse } else if cleared { 1.1 } else { 0.15 }
+
+        // Painted ground threshold line for CP 1..3 (CP 4 already has checkered line).
+        if idx < 3 {
+            let yaw = if radial.x.abs() > 0.5 { std.f32.HALF_PI } else { 0.0 }
+            p.add(kit.Thing {
+                shape: .Box,
+                at: kit.vec3(mid.x, 0.04, mid.z),
+                size: kit.vec3(0.32, 0.012, ROAD_WIDTH - 0.5),
+                turn: kit.turn_about(kit.UP, yaw),
+                color: beacon_col,
+                glow: if active { 0.55 } else { 0.15 },
+                casts: false,
+                lights: false,
+            })
+        }
+
+        // Twin gate pylons on inner and outer borders.
+        let post_h = if idx == 3 { 3.1f32 } else { 1.85f32 }
+        for side in [-1.0f32, 1.0f32] {
+            let px = mid.x + radial.x * side * (ROAD_HALF + 0.45)
+            let pz = mid.z + radial.z * side * (ROAD_HALF + 0.45)
+            p.add(kit.Thing {
+                shape: .Cylinder,
+                at: kit.vec3(px, post_h * 0.5, pz),
+                size: kit.vec3(0.32, post_h, 0.32),
+                color: kit.rgb(0xEAE6DC),
+                rough: 0.50,
+            })
+            // Coloured band on pylon.
+            p.add(kit.Thing {
+                shape: .Cylinder,
+                at: kit.vec3(px, post_h * 0.65, pz),
+                size: kit.vec3(0.36, 0.32, 0.36),
+                color: if idx == 3 { kit.rgb(0xDC3830) } else { beacon_col },
+                rough: 0.45,
+            })
+            // Glowing beacon globe on top.
+            p.add(kit.Thing {
+                shape: .Ball,
+                at: kit.vec3(px, post_h + 0.22, pz),
+                size: kit.vec3(0.46, 0.46, 0.46),
+                color: beacon_col,
+                glow: beacon_glow,
+                lights: active,
+            })
+        }
+
+        // Overhead Start/Finish gantry arch at South gate (idx == 3).
+        if idx == 3 {
+            p.add(kit.Thing {
+                shape: .Box,
+                at: kit.vec3(0.0, 3.05, TURN_RADIUS),
+                size: kit.vec3(0.45, 0.52, ROAD_WIDTH + 1.15),
+                color: kit.rgb(0x202A36),
+                rough: 0.45,
+                stuff: .Metal,
+            })
+            p.sign(kit.Sign {
+                at: kit.vec3(-0.24, 3.05, TURN_RADIUS),
+                turn: kit.turn_about(kit.UP, -std.f32.HALF_PI),
+                wide: 5.2,
+                high: 0.42,
+                color: kit.rgb(0xFFF6D6),
+                back: .Some(kit.rgb(0x162230)),
+                glow: 0.9,
+                text: "START / FINISH",
+            })
+            p.sign(kit.Sign {
+                at: kit.vec3(0.24, 3.05, TURN_RADIUS),
+                turn: kit.turn_about(kit.UP, std.f32.HALF_PI),
+                wide: 5.2,
+                high: 0.42,
+                color: kit.rgb(0xFFF6D6),
+                back: .Some(kit.rgb(0x162230)),
+                glow: 0.9,
+                text: "START / FINISH",
+            })
+        }
+    }
+}
+
+/// Timber RC Driver's Stand landmark on the South edge of the track looking North (-Z).
+priv fn draw_drivers_stand(mut p: kit.Picture) {
+    let sx: f32 = 0.0
+    let sz: f32 = 15.2
+    let deck_y: f32 = 2.0
+    let w: f32 = 6.4
+    let d: f32 = 2.2
+    let timber = kit.rgb(0xB8824C)
+    let dark_wood = kit.rgb(0x7D532D)
+
+    // 4 corner legs + cross braces.
+    for lx in [-2.8f32, 2.8f32] {
+        for lz in [-0.9f32, 0.9f32] {
+            p.add(kit.Thing {
+                shape: .Box,
+                at: kit.vec3(sx + lx, 2.2, sz + lz),
+                size: kit.vec3(0.22, 4.4, 0.22),
+                color: dark_wood,
+                rough: 0.78,
+                stuff: .Wood,
+            })
+        }
+    }
+    // Elevated wooden deck.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: kit.vec3(sx, deck_y, sz),
+        size: kit.vec3(w, 0.24, d),
+        color: timber,
+        rough: 0.75,
+        stuff: .Wood,
+    })
+    // Front waist-high railing & side rails.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: kit.vec3(sx, deck_y + 0.95, sz - d * 0.46),
+        size: kit.vec3(w, 0.14, 0.14),
+        color: timber,
+        rough: 0.72,
+        stuff: .Wood,
+    })
+    p.add(kit.Thing {
+        shape: .Box,
+        at: kit.vec3(sx, deck_y + 0.50, sz - d * 0.46),
+        size: kit.vec3(w - 0.3, 0.62, 0.10),
+        color: kit.rgb(0x284C72),
+        rough: 0.65,
+    })
+    // Side staircase steps on East side.
+    for step_i in 0..5u32 {
+        let f = step_i.to_f32()
+        p.add(kit.Thing {
+            shape: .Box,
+            at: kit.vec3(sx + 3.6 + f * 0.42, 0.22 + f * 0.38, sz),
+            size: kit.vec3(0.45, 0.14, 1.4),
+            color: timber,
+            rough: 0.78,
+            stuff: .Wood,
+        })
+    }
+    // Festive striped RC club canopy roof overhead.
+    for k in 0..5u32 {
+        let stripe_x = sx + (k.to_f32() - 2.0) * 1.38
+        let col = if k % 2 == 0 { kit.rgb(0xD83A32) } else { kit.rgb(0xECE8DE) }
+        p.add(kit.Thing {
+            shape: .Box,
+            at: kit.vec3(stripe_x, 4.45, sz),
+            size: kit.vec3(1.38, 0.16, d + 0.7),
+            turn: kit.turn_about(kit.RIGHT, -0.10),
+            color: col,
+            rough: 0.70,
+            stuff: .Cloth,
+        })
+    }
+    // Crisp 3D sign on the North-facing fascia of the stand.
+    p.sign(kit.Sign {
+        at: kit.vec3(sx, deck_y + 0.52, sz - d * 0.52),
+        turn: kit.turn_about(kit.UP, std.f32.PI),
+        wide: 4.8,
+        high: 0.52,
+        color: kit.rgb(0xFFF6D4),
+        back: .Some(kit.rgb(0x18324C)),
+        glow: 0.6,
+        text: "RC DRIVER STAND",
+    })
+}
+
+/// Perimeter backyard fence, leafy trees, and grass tufts placed strictly outside sightlines.
+priv fn draw_backyard_surroundings(mut p: kit.Picture) {
+    let fence_wood = kit.rgb(0xA6784B)
+    let fence_post = kit.rgb(0x805A36)
+
+    // North perimeter wooden fence along z = -16.5.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: kit.vec3(0.0, 0.75, -16.5),
+        size: kit.vec3(54.0, 1.45, 0.18),
+        color: fence_wood,
+        rough: 0.85,
+        stuff: .Wood,
+    })
+    for k in 0..13u32 {
+        let fx = -24.0 + k.to_f32() * 4.0
+        p.add(kit.Thing {
+            shape: .Box,
+            at: kit.vec3(fx, 0.85, -16.38),
+            size: kit.vec3(0.24, 1.70, 0.24),
+            color: fence_post,
+            rough: 0.85,
+            stuff: .Wood,
+        })
+        // Grounding grass tufts at alternating posts.
+        if k % 2 == 0 {
+            p.add(kit.Thing {
+                shape: .Own(MESH_GRASS_TUFT),
+                at: kit.vec3(fx + 0.3, 0.01, -16.1),
+                color: kit.rgb(0xFFFFFF),
+                casts: false,
+            })
+        }
+    }
+
+    // West and East perimeter fences.
+    for side in [-27.0f32, 27.0f32] {
+        p.add(kit.Thing {
+            shape: .Box,
+            at: kit.vec3(side, 0.75, 0.0),
+            size: kit.vec3(0.18, 1.45, 34.0),
+            color: fence_wood,
+            rough: 0.85,
+            stuff: .Wood,
+        })
+    }
+
+    // Leafy backyard trees along the North and far West/East corners (never blocking camera).
+    let trees = [
+        (kit.vec3(-24.5, 0.0, -14.2), 2.3f32, 1u32),
+        (kit.vec3(-12.5, 0.0, -18.5), 2.7f32, 2u32),
+        (kit.vec3(2.5,   0.0, -19.0), 2.5f32, 3u32),
+        (kit.vec3(15.5,  0.0, -18.2), 2.8f32, 4u32),
+        (kit.vec3(24.8,  0.0, -13.8), 2.4f32, 5u32),
+        (kit.vec3(-25.5, 0.0, 12.8),  2.2f32, 6u32),
+        (kit.vec3(25.5,  0.0, 12.8),  2.3f32, 7u32),
+    ]
+    for (pos, scale, seed) in trees {
+        // Trunk
+        p.add(kit.Thing {
+            shape: .Cylinder,
+            at: kit.vec3(pos.x, scale * 0.65, pos.z),
+            size: kit.vec3(0.42, scale * 1.35, 0.42),
+            color: kit.rgb(0x6E4C2E),
+            rough: 0.88,
+            stuff: .Wood,
+        })
+        // Dark foliage core (casts soft shadow)
+        let crown_at = kit.vec3(pos.x, scale * 1.65, pos.z)
+        p.add(kit.Thing {
+            shape: .Ball,
+            at: crown_at,
+            size: kit.vec3(scale * 1.65, scale * 1.45, scale * 1.65),
+            color: kit.rgb(0x27451D),
+            rough: 0.85,
+            stuff: .Leaves,
+            seed,
+        })
+        // Real procedural leaves wrapping the crown
+        p.add(kit.Thing {
+            shape: .Own(MESH_TREE_LEAVES),
+            at: crown_at,
+            size: kit.vec3(scale * 1.75, scale * 1.55, scale * 1.75),
+            turn: kit.turn_about(kit.UP, seed.to_f32() * 1.3),
+            color: kit.rgb(0xFFFFFF),
+            stuff: .Leaves,
+            thin: true,
+            casts: false,
+            seed,
+        })
+    }
+}
+
+/// Renders one expressive 3D RC kart with turning front wheels, glowing white headlights,
+/// red tail/brake lights, whip antenna, and Blue (left) / Orange (right) car-attached arrows.
+priv fn draw_kart(
+    mut p: kit.Picture,
+    k: Kart,
+    between: f32,
+    body_col: kit.Color,
+    stripe_col: kit.Color,
+    helmet_col: kit.Color,
+    show_aids: bool,
+    steer_input: f32,
+    flip_highlight: bool,
+    is_player: bool,
+) {
+    let b = between.clamp(0.0, 1.0)
+    let x = k.prev_x + (k.x - k.prev_x) * b
+    let z = k.prev_z + (k.z - k.prev_z) * b
+    let yaw = k.prev_yaw + kit.turn_between(k.prev_yaw, k.yaw) * b
+
+    let base_at = kit.vec3(x, 0.04, z)
+    let flat_turn = kit.turn_about(kit.UP, yaw)
+    // Expressive visual body roll & pitch on chassis only.
+    let body_turn = kit.turn_about(kit.AHEAD, k.roll)
+        .then(kit.turn_about(kit.RIGHT, k.pitch))
+        .then(flat_turn)
+
+    // Sculpted wedge kart body (Shape.Own(3)).
+    p.add(kit.Thing {
+        shape: .Own(MESH_KART_BODY),
+        at: base_at,
+        turn: body_turn,
+        color: body_col,
+        rough: 0.34,
+    })
+
+    // Crisp racing stripe down the nose and deck.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: base_at.plus(body_turn.apply(kit.vec3(0.0, 0.43, -0.22))),
+        size: kit.vec3(0.24, 0.04, 1.12),
+        turn: body_turn,
+        color: stripe_col,
+        rough: 0.38,
+    })
+
+    // Dark cockpit recess + steering wheel.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: base_at.plus(body_turn.apply(kit.vec3(0.0, 0.46, 0.14))),
+        size: kit.vec3(0.56, 0.16, 0.56),
+        turn: body_turn,
+        color: kit.rgb(0x20262E),
+        rough: 0.72,
+    })
+
+    // Driver helmet + visor facing ahead (-Z).
+    p.add(kit.Thing {
+        shape: .Ball,
+        at: base_at.plus(body_turn.apply(kit.vec3(0.0, 0.76, 0.16))),
+        size: kit.vec3(0.46, 0.44, 0.48),
+        turn: body_turn,
+        color: helmet_col,
+        rough: 0.25,
+    })
+    p.add(kit.Thing {
+        shape: .Box,
+        at: base_at.plus(body_turn.apply(kit.vec3(0.0, 0.77, -0.04))),
+        size: kit.vec3(0.32, 0.14, 0.14),
+        turn: body_turn,
+        color: kit.rgb(0x162436),
+        rough: 0.18,
+    })
+
+    // Rear racing wing + twin upright wing endplates.
+    p.add(kit.Thing {
+        shape: .Box,
+        at: base_at.plus(body_turn.apply(kit.vec3(0.0, 0.68, 0.80))),
+        size: kit.vec3(1.06, 0.07, 0.28),
+        turn: body_turn,
+        color: body_col,
+        rough: 0.34,
+    })
+    for sx in [-0.52f32, 0.52f32] {
+        p.add(kit.Thing {
+            shape: .Box,
+            at: base_at.plus(body_turn.apply(kit.vec3(sx, 0.62, 0.80))),
+            size: kit.vec3(0.06, 0.28, 0.32),
+            turn: body_turn,
+            color: stripe_col,
+            rough: 0.38,
+        })
+    }
+
+    // RC flexible whip antenna with bright neon tip bead!
+    p.add(kit.Thing {
+        shape: .Cylinder,
+        at: base_at.plus(body_turn.apply(kit.vec3(-0.34, 0.96, 0.62))),
+        size: kit.vec3(0.03, 0.92, 0.03),
+        turn: body_turn,
+        color: kit.rgb(0x283038),
+        rough: 0.45,
+        casts: false,
+    })
+    p.add(kit.Thing {
+        shape: .Ball,
+        at: base_at.plus(body_turn.apply(kit.vec3(-0.34, 1.44, 0.62))),
+        size: kit.vec3(0.11, 0.11, 0.11),
+        color: if is_player { kit.rgb(0xFFEA38) } else { kit.rgb(0x52F0DC) },
+        glow: 1.6,
+        lights: false,
+    })
+
+    // 4 wheels: front wheels visibly turn by -k.steer_angle around vertical Y axis.
+    let wheel_specs = [
+        (-0.56f32, -0.68f32, -k.steer_angle, 0.24f32, 0.22f32), // Front-Left
+        (0.56f32,  -0.68f32, -k.steer_angle, 0.24f32, 0.22f32), // Front-Right
+        (-0.58f32,  0.64f32, 0.0f32,         0.27f32, 0.26f32), // Rear-Left
+        (0.58f32,   0.64f32, 0.0f32,         0.27f32, 0.26f32), // Rear-Right
+    ]
+    let lay_sideways = kit.turn_about(kit.AHEAD, std.f32.HALF_PI)
+    for (wx, wz, steer_yaw, rad, width) in wheel_specs {
+        let wpos = base_at.plus(flat_turn.apply(kit.vec3(wx, rad, wz)))
+        let wturn = lay_sideways.then(kit.turn_about(kit.UP, yaw + steer_yaw))
+        // Dark rubber tyre
+        p.add(kit.Thing {
+            shape: .Cylinder,
+            at: wpos,
+            size: kit.vec3(rad * 2.0, width, rad * 2.0),
+            turn: wturn,
+            color: kit.rgb(0x20242A),
+            rough: 0.88,
+        })
+        // Bright alloy wheel rim hubcap
+        p.add(kit.Thing {
+            shape: .Cylinder,
+            at: wpos,
+            size: kit.vec3(rad * 1.12, width + 0.02, rad * 1.12),
+            turn: wturn,
+            color: kit.rgb(0xD8DCE4),
+            rough: 0.28,
+            metal: 0.85,
+        })
+    }
+
+    // Bright white LED headlights at the nose (-Z): brighten extra when TOWARD - FLIP!
+    let head_glow = if flip_highlight { 5.4f32 } else { 3.6f32 }
+    for hx in [-0.26f32, 0.26f32] {
+        let hpos = base_at.plus(body_turn.apply(kit.vec3(hx, 0.29, -0.89)))
+        p.add(kit.Thing {
+            shape: .Ball,
+            at: hpos,
+            size: kit.vec3(0.20, 0.16, 0.14),
+            turn: body_turn,
+            color: kit.rgb(0xFFFBE8),
+            glow: head_glow,
+            lights: false,
+        })
+    }
+    // Subtle forward ground light pool from player headlights so nose direction pops even more.
+    if is_player {
+        let beam_at = base_at.plus(flat_turn.apply(kit.vec3(0.0, 0.55, -1.75)))
+        p.lamps.push(kit.Lamp {
+            at: beam_at,
+            color: kit.rgb(0xFFF5D8),
+            reach: if flip_highlight { 5.8 } else { 4.2 },
+            bright: if flip_highlight { 2.2 } else { 1.3 },
+            priority: true,
+        })
+    }
+
+    // Glowing red brake / tail lights at the rear (+Z): brighten when braking or reversing.
+    let tail_glow = if k.braking { 4.6f32 } else { 2.0f32 }
+    for tx in [-0.30f32, 0.30f32] {
+        let tpos = base_at.plus(body_turn.apply(kit.vec3(tx, 0.34, 0.90)))
+        p.add(kit.Thing {
+            shape: .Box,
+            at: tpos,
+            size: kit.vec3(0.22, 0.12, 0.08),
+            turn: body_turn,
+            color: kit.rgb(0xFF2820),
+            glow: tail_glow,
+            lights: false,
+        })
+    }
+
+    // Car-attached Blue (car-left) and Orange (car-right) turn arrows (Acceptance Checklist #3).
+    if show_aids {
+        let arrow_at = kit.vec3(x, 0.05, z)
+        let left_glow = if steer_input < -0.15 { 3.2f32 } else if flip_highlight { 2.2f32 } else { 1.45f32 }
+        let right_glow = if steer_input > 0.15 { 3.2f32 } else if flip_highlight { 2.2f32 } else { 1.45f32 }
+        let scale = if is_player { 1.0f32 } else { 0.72f32 }
+        // Blue = car LEFT (-X in kart local frame)
+        p.add(kit.Thing {
+            shape: .Own(MESH_ARROW_LEFT),
+            at: arrow_at,
+            size: kit.vec3(scale, 1.0, scale),
+            turn: flat_turn,
+            color: kit.rgb(0x1E88FF),
+            glow: left_glow,
+            casts: false,
+            shaded: false,
+            lights: false,
+        })
+        // Orange = car RIGHT (+X in kart local frame)
+        p.add(kit.Thing {
+            shape: .Own(MESH_ARROW_RIGHT),
+            at: arrow_at,
+            size: kit.vec3(scale, 1.0, scale),
+            turn: flat_turn,
+            color: kit.rgb(0xFF8814),
+            glow: right_glow,
+            casts: false,
+            shaded: false,
+            lights: false,
+        })
+    }
+}
+
+/// Formats seconds with one decimal place (`12.4`).
+priv fn fmt_secs(secs: f32) -> str {
+    let tenths = (secs.max(0.0) * 10.0).round().to_u64()
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// Formats speed with one decimal place (`7.5`).
+priv fn fmt_one(v: f32) -> str {
+    let neg = v < -0.05
+    let tenths = (v.abs() * 10.0).round().to_u64()
+    if neg { "-${tenths / 10}.${tenths % 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+/// Renders the live RC trainer HUD (`p.words`): lap/CP/timer, orientation badge, speed/governor/
+/// camera/sim-rate readout, and the dual-stick T12 gimbal visualiser (Left=Throttle, Right=Steer).
+priv fn draw_hud(mut w: kit.Words, g: Play, orient: Orientation) {
+    let panel = kit.rgb(0x0B1522).faded(0.80)
+    let pearl = kit.rgb(0xF6F4EC)
+    let muted = kit.rgb(0xB8C7D6)
+    let gold = kit.rgb(0xFFCA28)
+    let mint = kit.rgb(0x38E088)
+    let blue = kit.rgb(0x2A94FF)
+    let orange = kit.rgb(0xFF8C1E)
+    let t = g.steps.to_f32() * kit.STEP
+
+    // 1. Top-Left: Lap, Checkpoint progress, and Lap Timer.
+    w.box(.TopLeft, 2.5, 2.2, 54.0, 14.5, 2.0, panel)
+    let cur_lap = g.progress.laps + 1
+    w.text(.TopLeft, 4.8, 3.6, 4.6, pearl, "LAP $cur_lap  |  CP ${g.progress.cp_next}/4")
+    for k in 0..4u32 {
+        let px = 41.5 + k.to_f32() * 3.4
+        let col = if k < g.progress.cp_next {
+            mint
+        } else if k == g.progress.cp_next {
+            gold
+        } else {
+            pearl.faded(0.25)
+        }
+        w.box(.TopLeft, px, 4.5, 2.4, 2.4, 1.2, col)
+    }
+    let lap_s = g.progress.lap_steps.to_f32() * kit.STEP
+    let best_txt = if g.progress.best_lap_secs > 0.0 { "${fmt_secs(g.progress.best_lap_secs)}s" } else { "--.-s" }
+    w.text(.TopLeft, 4.8, 10.0, 4.0, muted, "TIME ${fmt_secs(lap_s)}s   BEST $best_txt")
+
+    // 2. Top-Centre: Orientation Status Badge (AWAY / SIDEWAYS / TOWARD - FLIP!).
+    let (badge_col, badge_txt) = match orient {
+        .Away => (kit.rgb(0x166846).faded(0.90), "AWAY")
+        .Sideways => (kit.rgb(0x22466B).faded(0.88), "SIDEWAYS")
+        .TowardFlip => {
+            let pulse = 0.86 + 0.14 * (t * 7.0).sin()
+            (kit.rgb(0xD84315).faded(pulse), "TOWARD - FLIP!")
+        }
+    }
+    let bw = (w.width(4.8, badge_txt) ?? 28.0) + 7.0
+    w.box(.Top, 0.0, 2.2, bw, 8.2, 2.0, badge_col)
+    w.text(.Top, 0.0, 3.8, 4.8, pearl, badge_txt)
+
+    if g.state == .Won {
+        let banner = "RACE COMPLETE! (${g.progress.laps} LAPS) - KEEP DRIVING OR R"
+        let rw = (w.width(4.0, banner) ?? 56.0) + 6.0
+        w.box(.Top, 0.0, 11.4, rw, 6.2, 1.6, kit.rgb(0x145E3E).faded(0.88))
+        w.text(.Top, 0.0, 12.5, 4.0, gold, banner)
+    }
+
+    // 3. Top-Right: Speed, Speed Governor, Camera Mode, and fixed 60 Hz sim readout.
+    let gov = governor_stop(g.gov_idx)
+    w.box(.TopRight, 2.5, 2.2, 66.0, 14.5, 2.0, panel)
+    w.text(.TopRight, 4.8, 3.5, 4.5, pearl, "${fmt_one(g.player.speed)} u/s  |  GOV ${gov.pct}% ${gov.label}")
+    let gov_col = if g.gov_idx == 0 { mint } else if g.gov_idx == 1 { gold } else if g.gov_idx == 2 { orange } else { kit.rgb(0xFF4840) }
+    w.bar(.TopRight, 4.8, 8.8, 61.4, 1.2, gov.pct.to_f32() / 100.0, gov_col)
+    w.text(.TopRight, 4.8, 11.0, 3.8, muted, "CAM: ${cam_mode_label(g.cam_mode)}  |  60 Hz (16.7ms)")
+
+    // 4. Bottom-Left: T12 Left Gimbal (Throttle / Brake-Reverse).
+    let gw: f32 = 22.0
+    let gh: f32 = 22.5
+    w.box(.BottomLeft, 2.6, 2.6, gw, gh, 2.2, panel)
+    let thr_lbl = "THROTTLE"
+    let thr_w = w.width(3.4, thr_lbl) ?? 15.0
+    w.text(.BottomLeft, 2.6 + (gw - thr_w) * 0.5, 20.6, 3.4, pearl, thr_lbl)
+    // Vertical gimbal well: top green forward zone, bottom amber reverse/brake zone.
+    let thr_cx = 2.6 + gw * 0.5
+    w.box(.BottomLeft, thr_cx - 2.2, 10.6, 4.4, 5.4, 1.0, kit.rgb(0x28B868).faded(0.38))
+    w.box(.BottomLeft, thr_cx - 2.2, 4.6, 4.4, 5.4, 1.0, kit.rgb(0xE89228).faded(0.38))
+    // Centre neutral bar.
+    w.box(.BottomLeft, thr_cx - 5.6, 10.05, 11.2, 0.5, 0.2, pearl.faded(0.70))
+    // Live white/cyan stick dot moving vertically with conditioned throttle.
+    let thr_y = 10.3 + g.stick_throttle.clamp(-1.0, 1.0) * 4.8
+    w.box(.BottomLeft, thr_cx - 1.8, thr_y - 1.8, 3.6, 3.6, 1.8, kit.rgb(0x70F0FF))
+    w.box(.BottomLeft, thr_cx - 1.2, thr_y - 1.2, 2.4, 2.4, 1.2, pearl)
+
+    // 5. Bottom-Right: T12 Right Gimbal (Car-Relative Steering: Blue Left / Orange Right).
+    w.box(.BottomRight, 2.6, 2.6, gw, gh, 2.2, panel)
+    let str_lbl = "STEERING"
+    let str_w = w.width(3.4, str_lbl) ?? 14.5
+    w.text(.BottomRight, 2.6 + (gw - str_w) * 0.5, 20.6, 3.4, pearl, str_lbl)
+    // Horizontal gimbal well: LEFT half Blue (further from right edge), RIGHT half Orange (closer to right edge).
+    let str_cx = 2.6 + gw * 0.5
+    w.box(.BottomRight, str_cx + 0.3, 8.8, 7.6, 4.4, 1.0, blue.faded(0.48))
+    w.box(.BottomRight, str_cx - 7.9, 8.8, 7.6, 4.4, 1.0, orange.faded(0.48))
+    // Centre vertical notch.
+    w.box(.BottomRight, str_cx - 0.25, 6.6, 0.5, 8.8, 0.2, pearl.faded(0.70))
+    w.text(.BottomRight, str_cx + 5.8, 4.0, 3.8, blue, "L")
+    w.text(.BottomRight, str_cx - 7.4, 4.0, 3.8, orange, "R")
+    // Live stick dot: steer > 0 (Orange/Right) moves closer to right edge (smaller BottomRight x).
+    let steer_x = str_cx - g.stick_steer.clamp(-1.0, 1.0) * 6.0
+    w.box(.BottomRight, steer_x - 1.8, 9.2, 3.6, 3.6, 1.8, kit.rgb(0x70F0FF))
+    w.box(.BottomRight, steer_x - 1.2, 9.8, 2.4, 2.4, 1.2, pearl)
+
+    // 6. Bottom-Centre: Compact Controls Strip.
+    let hint = "WASD/Arrows: Drive  |  C: Cam  |  1-4/G: Speed  |  T: Aids  |  R: Reset"
+    let hw = (w.width(3.6, hint) ?? 90.0) + 5.0
+    w.box(.Bottom, 0.0, 2.4, hw, 5.4, 1.4, kit.rgb(0x0B1522).faded(0.72))
+    w.text(.Bottom, 0.0, 3.4, 3.6, muted, hint)
+}

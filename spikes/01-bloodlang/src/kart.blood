@@ -1,0 +1,399 @@
+namespace skk
+
+/// Shared Ackermann kart geometry and dynamics constants (fixed 60 Hz step).
+pub const SIM_DT: f32 = 1.0 / 60.0
+pub const KART_LENGTH: f32 = 1.8
+pub const KART_WIDTH: f32 = 1.15
+pub const KART_WHEELBASE: f32 = 1.4
+pub const KART_RADIUS: f32 = 0.65
+pub const DELTA_MAX: f32 = 0.59341195 // 34 degrees in radians
+pub const SERVO_SLEW_RATE: f32 = 4.8  // rad/s
+pub const SPEED_SENS_FACTOR: f32 = 0.018
+pub const DRAG_BRAKE: f32 = 7.0
+pub const ACTIVE_BRAKE: f32 = 16.0
+pub const WALL_RESTITUTION: f32 = 0.35
+pub const WALL_TANGENT_KEEP: f32 = 0.75
+
+/// Orientation codes relative to camera forward 2D.
+pub const ORIENT_SIDEWAYS: u32 = 0u32
+pub const ORIENT_AWAY: u32 = 1u32
+pub const ORIENT_TOWARD_FLIP: u32 = 2u32
+
+@derive(Copy)
+pub struct GovernorProfile {
+    pub level: u32
+    pub pct: f32
+    pub max_fwd: f32
+    pub max_rev: f32
+    pub accel: f32
+}
+
+pub fn governor_profile(level: u32) -> GovernorProfile {
+    if level == 0u32 {
+        // Training Turtle (25%)
+        GovernorProfile { level: 0u32, pct: 25.0, max_fwd: 4.5, max_rev: 2.25, accel: 6.5 }
+    } else if level == 1u32 {
+        // Backyard Cruiser (45% - default)
+        GovernorProfile { level: 1u32, pct: 45.0, max_fwd: 7.5, max_rev: 3.75, accel: 10.5 }
+    } else if level == 2u32 {
+        // Club Racer (70%)
+        GovernorProfile { level: 2u32, pct: 70.0, max_fwd: 11.5, max_rev: 5.75, accel: 15.0 }
+    } else {
+        // Turbo (100%)
+        GovernorProfile { level: 3u32, pct: 100.0, max_fwd: 15.5, max_rev: 7.75, accel: 20.0 }
+    }
+}
+
+pub fn wrap_angle(a: f32) -> f32 {
+    let mut_a = a
+    let two_pi = std.f32.TAU
+    let wrapped = mut_a - two_pi * std.f32.floor((mut_a + std.f32.PI) / two_pi)
+    wrapped
+}
+
+pub struct Kart {
+    pub x: f32
+    pub y: f32
+    pub yaw: f32
+    pub speed: f32
+    pub steer_angle: f32 // delta in rad; positive = car-right (clockwise in XY)
+    pub slide_vx: f32    // decaying bounce velocity from soft foam rail rebound
+    pub slide_vy: f32
+    pub roll: f32        // visual chassis lean (rad)
+    pub pitch: f32       // visual accel/brake pitch (rad)
+    pub braking: bool
+    pub bump_flash: f32
+    pub wall_hits: u32
+    pub laps: u32
+    pub cp_count: u32    // 0..3 checkpoints passed on current lap
+    pub next_cp: u32     // 1 -> 2 -> 3 -> 0 (start/finish completes lap)
+    pub cp_mask: u32     // bitmask of checkpoints crossed this lap
+    pub lap_timer: f32
+    pub last_lap_time: f32
+    pub best_lap_time: f32
+}
+
+pub fn Kart.spawn(x: f32, y: f32, yaw: f32) -> Kart {
+    Kart {
+        x: x,
+        y: y,
+        yaw: yaw,
+        speed: 0.0,
+        steer_angle: 0.0,
+        slide_vx: 0.0,
+        slide_vy: 0.0,
+        roll: 0.0,
+        pitch: 0.0,
+        braking: false,
+        bump_flash: 0.0,
+        wall_hits: 0u32,
+        laps: 0u32,
+        cp_count: 0u32,
+        next_cp: 1u32,
+        cp_mask: 0u32,
+        lap_timer: 0.0,
+        last_lap_time: 0.0,
+        best_lap_time: 0.0,
+    }
+}
+
+/// Steps one kart by a fixed SIM_DT (1/60 s) using Ackermann steering and soft foam borders.
+/// steer_cmd: -1.0 (car left / Blue) .. +1.0 (car right / Orange)
+/// throttle_cmd: -1.0 (brake/reverse) .. +1.0 (forward)
+pub fn step_kart(
+    mut k: Kart,
+    throttle_cmd: f32,
+    steer_cmd: f32,
+    gov: GovernorProfile,
+    track_mode: u32,
+) {
+    let dt = SIM_DT
+    let prev_x = k.x
+    let prev_y = k.y
+    let prev_v = k.speed
+
+    // 1. Speed-sensitive steering limit and servo slew
+    let delta_eff = DELTA_MAX / (1.0 + SPEED_SENS_FACTOR * k.speed * k.speed)
+    let target_delta = clamp_f32(steer_cmd, -1.0, 1.0) * delta_eff
+    let max_slew = SERVO_SLEW_RATE * dt
+    let diff = target_delta - k.steer_angle
+    if diff > max_slew {
+        k.steer_angle = k.steer_angle + max_slew
+    } else if diff < -max_slew {
+        k.steer_angle = k.steer_angle - max_slew
+    } else {
+        k.steer_angle = target_delta
+    }
+
+    // 2. Longitudinal throttle / ESC drag brake / active brake / reverse
+    let t_cmd = clamp_f32(throttle_cmd, -1.0, 1.0)
+    k.braking = false
+    if std.f32.abs(t_cmd) < 0.01 {
+        // ESC drag brake smoothly halts the kart
+        let drag = DRAG_BRAKE * dt
+        if k.speed > drag {
+            k.speed = k.speed - drag
+        } else if k.speed < -drag {
+            k.speed = k.speed + drag
+        } else {
+            k.speed = 0.0
+        }
+    } else if t_cmd > 0.0 {
+        if k.speed < -0.3 {
+            // Active braking from reverse
+            k.braking = true
+            let next_v = k.speed + ACTIVE_BRAKE * dt
+            k.speed = if next_v > 0.0 { 0.0 } else { next_v }
+        } else {
+            let next_v = k.speed + t_cmd * gov.accel * dt
+            k.speed = if next_v > gov.max_fwd { gov.max_fwd } else { next_v }
+        }
+    } else {
+        if k.speed > 0.3 {
+            // Active braking from forward
+            k.braking = true
+            let next_v = k.speed - ACTIVE_BRAKE * dt
+            k.speed = if next_v < 0.0 { 0.0 } else { next_v }
+        } else {
+            k.braking = true
+            let next_v = k.speed + t_cmd * (gov.accel * 0.75) * dt
+            k.speed = if next_v < -gov.max_rev { -gov.max_rev } else { next_v }
+        }
+    }
+
+    // 3. Enforce current speed cap smoothly when switching governor down mid-drive
+    if k.speed > gov.max_fwd {
+        let trim = DRAG_BRAKE * 1.5 * dt
+        k.speed = if k.speed - trim < gov.max_fwd { gov.max_fwd } else { k.speed - trim }
+    } else if k.speed < -gov.max_rev {
+        let trim = DRAG_BRAKE * 1.5 * dt
+        k.speed = if k.speed + trim > -gov.max_rev { -gov.max_rev } else { k.speed + trim }
+    }
+
+    // 4. Ackermann bicycle yaw integration:
+    // +delta = car right = clockwise rotation in (X=East, Y=North), so omega = -(v / L) * tan(delta)
+    let omega = -(k.speed / KART_WHEELBASE) * std.f32.tan(k.steer_angle)
+    k.yaw = wrap_angle(k.yaw + omega * dt)
+
+    // 5. Planar position integration + decaying soft-bounce rebound impulse
+    let (sy, cy) = std.f32.sin_cos(k.yaw)
+    let vx = k.speed * cy + k.slide_vx
+    let vy = k.speed * sy + k.slide_vy
+    k.x = k.x + vx * dt
+    k.y = k.y + vy * dt
+
+    // Decay post-bounce slide smoothly
+    let slide_decay: f32 = 0.84
+    k.slide_vx = k.slide_vx * slide_decay
+    k.slide_vy = k.slide_vy * slide_decay
+    if std.f32.hypot(k.slide_vx, k.slide_vy) < 0.03 {
+        k.slide_vx = 0.0
+        k.slide_vy = 0.0
+    }
+
+    // 6. Soft bouncy foam border collision (zero wall snagging)
+    let hit = track_wall_query(track_mode, k.x, k.y, KART_RADIUS)
+    if hit.penetration > 0.0 {
+        k.x = k.x + hit.nx * hit.penetration
+        k.y = k.y + hit.ny * hit.penetration
+
+        let total_vx = k.speed * cy + k.slide_vx
+        let total_vy = k.speed * sy + k.slide_vy
+        let vn = total_vx * hit.nx + total_vy * hit.ny
+        let tx = -hit.ny
+        let ty = hit.nx
+        let vt = total_vx * tx + total_vy * ty
+
+        if vn < 0.0 {
+            let hard_impact = vn < -0.55
+            if hard_impact {
+                if k.bump_flash < 0.35 {
+                    k.wall_hits = k.wall_hits + 1u32
+                }
+                k.bump_flash = 1.0
+                let new_vn = -WALL_RESTITUTION * vn
+                let new_vt = WALL_TANGENT_KEEP * vt
+                k.slide_vx = new_vn * hit.nx
+                k.slide_vy = new_vn * hit.ny
+                let abs_vt = std.f32.abs(new_vt)
+                let keep_fwd = std.f32.max(abs_vt, std.f32.abs(k.speed) * 0.55)
+                if k.speed >= 0.0 {
+                    k.speed = clamp_f32(keep_fwd, 0.0, gov.max_fwd)
+                } else {
+                    k.speed = clamp_f32(-keep_fwd, -gov.max_rev, 0.0)
+                }
+            } else {
+                // Smooth grazing glide along curved foam rail (no 60 Hz velocity stall)
+                k.speed = k.speed * 0.988
+                let slide_n = k.slide_vx * hit.nx + k.slide_vy * hit.ny
+                if slide_n < 0.0 {
+                    k.slide_vx = k.slide_vx - slide_n * hit.nx
+                    k.slide_vy = k.slide_vy - slide_n * hit.ny
+                }
+            }
+
+            // Anti-pin yaw nudge: when driving steeply into a foam bumper, gently align yaw
+            // toward the wall tangent so holding throttle naturally curves back onto the track.
+            let fwd_dot_n = cy * hit.nx + sy * hit.ny
+            if fwd_dot_n < -0.20 && t_cmd > 0.05 {
+                let fwd_dot_t = cy * tx + sy * ty
+                // If nearly perpendicular, pick +tangent so the kart always breaks free cleanly
+                let chosen_sign: f32 = if fwd_dot_t >= -0.05 { 1.0 } else { -1.0 }
+                let target_tx = tx * chosen_sign
+                let target_ty = ty * chosen_sign
+                let target_yaw = std.f32.atan2(target_ty, target_tx)
+                let err = wrap_angle(target_yaw - k.yaw)
+                let nudge_max: f32 = if fwd_dot_n < -0.80 { 0.28 } else { 0.08 }
+                k.yaw = wrap_angle(k.yaw + clamp_f32(err, -nudge_max, nudge_max))
+                if k.speed < 1.8 {
+                    k.speed = 1.8
+                }
+            }
+        }
+    }
+
+    // 7. Visual chassis roll (cornering lean up to 7 deg) and pitch (accel/brake)
+    let target_roll = clamp_f32(omega * k.speed * 0.028, -0.122, 0.122)
+    let accel_est = (k.speed - prev_v) / dt
+    let target_pitch = clamp_f32(accel_est * 0.004, -0.06, 0.06)
+    k.roll = k.roll + (target_roll - k.roll) * 0.18
+    k.pitch = k.pitch + (target_pitch - k.pitch) * 0.18
+    k.bump_flash = if k.bump_flash > dt * 2.5 { k.bump_flash - dt * 2.5 } else { 0.0 }
+
+    // 8. Ordered 4-checkpoint anti-cheat lap tracker
+    k.lap_timer = k.lap_timer + dt
+    update_checkpoints(mut k, prev_x, prev_y, track_mode)
+}
+
+pub fn update_checkpoints(mut k: Kart, prev_x: f32, prev_y: f32, track_mode: u32) {
+    if track_mode == 0u32 {
+        // Backyard Driveway Oval (CCW):
+        // CP1 (East):   y crosses 0 going +Y with x > 9.0
+        // CP2 (North):  x crosses 0 going -X with y > 0.0
+        // CP3 (West):   y crosses 0 going -Y with x < -9.0
+        // CP0 (Start):  x crosses 0 going +X with y < 0.0 (completes lap iff next_cp == 0)
+        if k.next_cp == 1u32 && prev_y <= 0.0 && k.y > 0.0 && k.x > OVAL_HALF_STRAIGHT {
+            k.cp_count = 1u32
+            k.next_cp = 2u32
+            k.cp_mask = k.cp_mask | 1u32
+        } else if k.next_cp == 2u32 && prev_x >= 0.0 && k.x < 0.0 && k.y > 0.0 {
+            k.cp_count = 2u32
+            k.next_cp = 3u32
+            k.cp_mask = k.cp_mask | 2u32
+        } else if k.next_cp == 3u32 && prev_y >= 0.0 && k.y < 0.0 && k.x < -OVAL_HALF_STRAIGHT {
+            k.cp_count = 3u32
+            k.next_cp = 0u32
+            k.cp_mask = k.cp_mask | 4u32
+        } else if k.next_cp == 0u32 && prev_x <= 0.0 && k.x > 0.0 && k.y < 0.0 {
+            k.laps = k.laps + 1u32
+            k.last_lap_time = k.lap_timer
+            if k.best_lap_time <= 0.0 || k.lap_timer < k.best_lap_time {
+                k.best_lap_time = k.lap_timer
+            }
+            k.lap_timer = 0.0
+            k.cp_count = 0u32
+            k.next_cp = 1u32
+            k.cp_mask = 0u32
+        }
+    } else {
+        // Figure-8 (East CCW then West CW):
+        // Start at (0, 0) heading South onto East loop bottom:
+        // CP1 (East outer):  y crosses 0 going +Y with x > 8.5
+        // CP2 (Crossover 1): x crosses 0 going -X with |y| < 6.0 (or y crosses 0 going -Y near |x| < 4.0)
+        // Actually on two touching circles, both crossings at (0,0) head South (-Y)!
+        // Let's place the 4 ordered checkpoints at the 4 cardinal extremes:
+        // CP1: East bottom (x crosses +8.5 going +X with y < 0)
+        // CP2: East top    (x crosses +8.5 going -X with y > 0)
+        // CP3: West bottom (x crosses -8.5 going -X with y < 0)
+        // CP0: West top    (x crosses -8.5 going +X with y > 0) -> completes full figure-8!
+        if k.next_cp == 1u32 && prev_x <= FIG8_CENTER_X && k.x > FIG8_CENTER_X && k.y < 0.0 {
+            k.cp_count = 1u32
+            k.next_cp = 2u32
+            k.cp_mask = k.cp_mask | 1u32
+        } else if k.next_cp == 2u32 && prev_x >= FIG8_CENTER_X && k.x < FIG8_CENTER_X && k.y > 0.0 {
+            k.cp_count = 2u32
+            k.next_cp = 3u32
+            k.cp_mask = k.cp_mask | 2u32
+        } else if k.next_cp == 3u32 && prev_x >= -FIG8_CENTER_X && k.x < -FIG8_CENTER_X && k.y < 0.0 {
+            k.cp_count = 3u32
+            k.next_cp = 0u32
+            k.cp_mask = k.cp_mask | 4u32
+        } else if k.next_cp == 0u32 && prev_x <= -FIG8_CENTER_X && k.x > -FIG8_CENTER_X && k.y > 0.0 {
+            k.laps = k.laps + 1u32
+            k.last_lap_time = k.lap_timer
+            if k.best_lap_time <= 0.0 || k.lap_timer < k.best_lap_time {
+                k.best_lap_time = k.lap_timer
+            }
+            k.lap_timer = 0.0
+            k.cp_count = 0u32
+            k.next_cp = 1u32
+            k.cp_mask = 0u32
+        }
+    }
+}
+
+/// Soft bumper separation between two karts so they never overlap or snag.
+pub fn resolve_kart_bump(mut a: Kart, mut b: Kart) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let dist = std.f32.hypot(dx, dy)
+    let min_dist = KART_RADIUS * 2.1
+    if dist > 0.0001 && dist < min_dist {
+        let nx = dx / dist
+        let ny = dy / dist
+        let overlap = (min_dist - dist) * 0.5
+        a.x = a.x - nx * overlap
+        a.y = a.y - ny * overlap
+        b.x = b.x + nx * overlap
+        b.y = b.y + ny * overlap
+        a.slide_vx = a.slide_vx - nx * 1.4
+        a.slide_vy = a.slide_vy - ny * 1.4
+        b.slide_vx = b.slide_vx + nx * 1.4
+        b.slide_vy = b.slide_vy + ny * 1.4
+    }
+}
+
+/// Classifies kart orientation relative to camera 2D forward vector.
+/// dot < -0.25 -> TOWARD (FLIP!), dot > +0.25 -> AWAY, else SIDEWAYS.
+pub fn classify_orientation(car_yaw: f32, cam_fwd_x: f32, cam_fwd_y: f32) -> (u32, f32) {
+    let (sy, cy) = std.f32.sin_cos(car_yaw)
+    let d = cy * cam_fwd_x + sy * cam_fwd_y
+    if d < -0.25 {
+        (ORIENT_TOWARD_FLIP, d)
+    } else if d > 0.25 {
+        (ORIENT_AWAY, d)
+    } else {
+        (ORIENT_SIDEWAYS, d)
+    }
+}
+
+/// Simple smooth Pure-Pursuit AI controller driving the pace kart around the track.
+pub fn compute_ai_controls(ai: Kart, ai_u: f32, track_mode: u32) -> (f32, f32, f32) {
+    // Find closest centreline progress in a forward search window [ai_u, ai_u + 0.12]
+    let best_u = ai_u
+    let cur = track_sample(track_mode, ai_u)
+    let best_d = std.f32.hypot(cur.x - ai.x, cur.y - ai.y)
+    for step_i in 1u64..16u64 {
+        let cand_u = ai_u + step_i.to_f32() * 0.008
+        let s = track_sample(track_mode, cand_u)
+        let d = std.f32.hypot(s.x - ai.x, s.y - ai.y)
+        if d < best_d {
+            best_d = d
+            best_u = cand_u
+        }
+    }
+    let next_u = best_u - std.f32.floor(best_u)
+
+    // Look ahead cleanly along the centreline
+    let look = track_sample(track_mode, next_u + 0.065)
+    let dx = look.x - ai.x
+    let dy = look.y - ai.y
+    let desired_yaw = std.f32.atan2(dy, dx)
+    let err = wrap_angle(desired_yaw - ai.yaw)
+
+    // Remember: +steer_cmd turns clockwise (negative yaw), so steer_cmd = -err * gain
+    let steer_cmd = clamp_f32(-err * 1.55, -1.0, 1.0)
+    let turn_pen = clamp_f32(std.f32.abs(err) * 0.35, 0.0, 0.25)
+    let throttle_cmd = 1.0 - turn_pen
+    (throttle_cmd, steer_cmd, next_u)
+}

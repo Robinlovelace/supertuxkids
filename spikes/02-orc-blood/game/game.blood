@@ -1,0 +1,203 @@
+/// SuperKidsKarts Spike 2 (ORC BLOOD 0.3.0 / Blood 0.0.26 / kit 3D WebGPU engine).
+/// Backyard Driveway Oval RC controller trainer implementing the Spike Benchmark Spec.
+namespace game
+
+// Actions, in exact declaration order for `about()`.
+const ACT_LEFT: u32 = 0
+const ACT_RIGHT: u32 = 1
+const ACT_AHEAD: u32 = 2
+const ACT_BACK: u32 = 3
+const ACT_CAM: u32 = 4
+const ACT_GOV1: u32 = 5
+const ACT_GOV2: u32 = 6
+const ACT_GOV3: u32 = 7
+const ACT_GOV4: u32 = 8
+const ACT_GOV_NEXT: u32 = 9
+const ACT_RESET: u32 = 10
+const ACT_AIDS: u32 = 11
+
+pub struct Play {
+    pub seed: u64
+    pub detail: u32
+    pub steps: u64
+    pub state: kit.State
+    pub player: Kart
+    pub ai: Kart
+    pub progress: TrackProgress
+    pub cam_mode: CamMode
+    pub chase_yaw: f32
+    pub chase_yaw_prev: f32
+    pub gov_idx: u32
+    pub show_aids: bool
+    pub stick_throttle: f32
+    pub stick_steer: f32
+    pub ai_steer: f32
+    pub t12_cfg: T12Config
+}
+
+impl kit.Game for Play {
+    fn about() -> kit.About {
+        kit.about("SuperKidsKarts - ORC BLOOD")
+            .action("left", ["KeyA", "ArrowLeft"])
+            .action("right", ["KeyD", "ArrowRight"])
+            .action("ahead", ["KeyW", "ArrowUp"])
+            .action("back", ["KeyS", "ArrowDown"])
+            .action("cam", ["KeyC"])
+            .action("gov1", ["Digit1"])
+            .action("gov2", ["Digit2"])
+            .action("gov3", ["Digit3"])
+            .action("gov4", ["Digit4"])
+            .action("gov", ["KeyG"])
+            .action("reset", ["KeyR"])
+            .action("aids", ["KeyT"])
+            .mouse(.None)
+    }
+
+    fn meshes(_level: u32) -> Vec<kit.Mesh> {
+        build_meshes()
+    }
+
+    fn start(seed: u64, detail: u32) -> Self {
+        // Player starts just behind Start/Finish on the South straight heading East (-PI/2).
+        let start_yaw = -std.f32.HALF_PI
+        let player = kart_at(-2.2, TURN_RADIUS + 0.55, start_yaw)
+        // AI pace kart starts ahead on the West curve heading South (PI) so overhead shots
+        // immediately showcase both cars and orientation variety across the track.
+        let ai = kart_at(-17.8, -1.8, std.f32.PI)
+        Play {
+            seed,
+            detail,
+            steps: 0,
+            state: .Playing,
+            player,
+            ai,
+            progress: TrackProgress {},
+            cam_mode: .Overhead,
+            chase_yaw: start_yaw,
+            chase_yaw_prev: start_yaw,
+            gov_idx: GOV_DEFAULT,
+            show_aids: true,
+            stick_throttle: 0.0,
+            stick_steer: 0.0,
+            ai_steer: 0.0,
+            t12_cfg: T12Config {},
+        }
+    }
+
+    fn step(mut g: Self, i: kit.Input, mut s: kit.Sound) {
+        if i.pressed(ACT_RESET) {
+            let keep_cam = g.cam_mode
+            let keep_gov = g.gov_idx
+            let keep_aids = g.show_aids
+            g = Play.start(g.seed, g.detail)
+            g.cam_mode = keep_cam
+            g.gov_idx = keep_gov
+            g.show_aids = keep_aids
+            s.play(.Click, kit.How { loud: 0.45, pitch: 1.05 })
+            return
+        }
+
+        if i.pressed(ACT_CAM) {
+            g.cam_mode = cam_mode_next(g.cam_mode)
+            s.play(.Click, kit.How { loud: 0.4, pitch: 1.2 })
+        }
+        if i.pressed(ACT_GOV1) { g.gov_idx = 0 ; s.play(.Click, kit.How { loud: 0.4, pitch: 0.85 }) }
+        if i.pressed(ACT_GOV2) { g.gov_idx = 1 ; s.play(.Click, kit.How { loud: 0.4, pitch: 1.0 }) }
+        if i.pressed(ACT_GOV3) { g.gov_idx = 2 ; s.play(.Click, kit.How { loud: 0.4, pitch: 1.15 }) }
+        if i.pressed(ACT_GOV4) { g.gov_idx = 3 ; s.play(.Click, kit.How { loud: 0.4, pitch: 1.3 }) }
+        if i.pressed(ACT_GOV_NEXT) {
+            g.gov_idx = (g.gov_idx + 1) % GOV_COUNT
+            s.play(.Click, kit.How { loud: 0.4, pitch: 0.9 + g.gov_idx.to_f32() * 0.14 })
+        }
+        if i.pressed(ACT_AIDS) {
+            g.show_aids = !g.show_aids
+            s.play(.Click, kit.How { loud: 0.35, pitch: 1.1 })
+        }
+
+        g.steps += 1
+
+        // Smooth digital keyboard presses into stick positions, then run through the T12
+        // conditioning pipeline (deadzone + 30% RC expo) so behaviour mirrors analog sticks.
+        let raw_thr = i.axis(ACT_BACK, ACT_AHEAD)
+        let raw_steer = i.axis(ACT_LEFT, ACT_RIGHT)
+        g.stick_throttle = smooth_stick(g.stick_throttle, raw_thr, 7.5, kit.STEP)
+        g.stick_steer = smooth_stick(g.stick_steer, raw_steer, 8.5, kit.STEP)
+        let conditioned = condition_t12(
+            T12Raw { throttle_axis: g.stick_throttle, steer_axis: g.stick_steer },
+            g.t12_cfg,
+        )
+
+        // Step player kart physics.
+        let bumped = step_kart(mut g.player, conditioned.throttle, conditioned.steer, g.gov_idx, kit.STEP)
+        if bumped {
+            s.play(.Hit, kit.How { loud: 0.55, pitch: 1.1 })
+        }
+
+        // Update smooth Chase Cam yaw damping.
+        g.chase_yaw_prev = g.chase_yaw
+        let yaw_diff = kit.turn_between(g.chase_yaw, g.player.yaw)
+        g.chase_yaw = kit.turn_between(0.0, g.chase_yaw + yaw_diff * 0.11)
+
+        // Update ordered anti-cheat checkpoints & lap timer.
+        let ev = update_checkpoints(mut g.progress, g.player.prev_x, g.player.prev_z, g.player.x, g.player.z)
+        match ev {
+            .None => {}
+            .Checkpoint(_) => { s.play(.Pass, kit.How { loud: 0.55, pitch: 1.15 }) }
+            .LapComplete(laps) => {
+                s.play(.Win, kit.How { loud: 0.75, pitch: 1.0 })
+                if laps >= TARGET_LAPS && g.state == .Playing {
+                    g.state = .Won
+                }
+            }
+        }
+
+        // Step looping AI pace kart on a slightly inside lane at a calm Backyard Cruiser pace.
+        let (ai_thr, ai_st) = oval_autopilot(g.ai, -0.95, 0.78)
+        g.ai_steer = ai_st
+        let _ = step_kart(mut g.ai, ai_thr, ai_st, 1, kit.STEP)
+
+        // Gentle procedural RC electric motor hum.
+        let speed_norm = (g.player.speed.abs() / 15.5).clamp(0.0, 1.0)
+        s.hold(.Engine, kit.How {
+            loud: 0.08 + speed_norm * 0.14,
+            pitch: 0.65 + speed_norm * 1.15,
+        })
+    }
+
+    fn draw(g: Self, mut p: kit.Picture) {
+        draw_scene(g, mut p)
+    }
+
+    fn state(g: Self) -> kit.State { g.state }
+
+    fn numbers(g: Self, mut n: kit.Numbers) {
+        let cam = compute_camera(g, 1.0)
+        let orient = classify_orientation(g.player.yaw, cam.ahead)
+        let gov = governor_stop(g.gov_idx)
+        n.count("laps", g.progress.laps.to_i64())
+        n.count("cp", g.progress.cp_next.to_i64())
+        n.count("cp_total", g.progress.total_cps.to_i64())
+        n.number("lap_secs", g.progress.lap_steps.to_f32() * kit.STEP)
+        n.number("best_lap", g.progress.best_lap_secs)
+        n.number("speed", g.player.speed)
+        n.number("steer", g.player.steer_angle)
+        n.number("x", g.player.x)
+        n.number("z", g.player.z)
+        n.number("yaw", g.player.yaw)
+        n.count("gov", gov.pct.to_i64())
+        n.word("cam", cam_mode_word(g.cam_mode))
+        n.word("orient", orientation_word(orient))
+        n.count("wall_hits", g.player.wall_hits.to_i64())
+        n.number("ai.x", g.ai.x)
+        n.number("ai.z", g.ai.z)
+    }
+
+    fn auto(g: Self) -> Option<kit.Moves> {
+        let (thr, st) = oval_autopilot(g.player, 0.35, 1.0)
+        let held: Vec<u32> = []
+        if thr > 0.1 { held.push(ACT_AHEAD) }
+        if st < -0.10 { held.push(ACT_LEFT) }
+        if st > 0.10 { held.push(ACT_RIGHT) }
+        .Some(kit.Moves { held: kit.holding(held) })
+    }
+}

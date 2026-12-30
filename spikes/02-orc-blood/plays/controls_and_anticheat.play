@@ -1,0 +1,51 @@
+# Deterministic verification of controls, camera cycle, speed governors,
+# checkpoint anti-cheat (reversing over start line), and soft-bumper non-sticking.
+seed 1
+level medium
+
+# Launch straight into Fixed Overhead play with Backyard Cruiser (45%) default.
+expect state = playing
+expect cam = overhead
+expect gov = 45
+expect laps = 0
+expect cp = 0
+
+# Drive forward across Start/Finish then reverse back over it: anti-cheat must keep laps = 0.
+hold ahead 1s
+hold back 2s
+expect laps = 0
+expect cp = 0
+
+# Reset and verify all 4 speed governor stops (1/2/3/4 and G cycle).
+tap reset
+wait 1
+tap gov1
+wait 1
+expect gov = 25
+tap gov4
+wait 1
+expect gov = 100
+tap gov
+wait 1
+expect gov = 25
+tap gov2
+wait 1
+expect gov = 45
+
+# Verify all 3 camera modes (Overhead -> Driver Stand -> Chase -> Overhead).
+tap cam
+wait 1
+expect cam = driver_stand
+tap cam
+wait 1
+expect cam = chase
+tap cam
+wait 1
+expect cam = overhead
+
+# Drive straight off the East curve into the outer soft foam bumper:
+# kart must bounce cleanly and keep moving (never stuck).
+hold ahead 3.5s
+expect wall_hits >= 1
+expect speed >= 2.5
+see bumper_glide

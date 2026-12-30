@@ -1,0 +1,136 @@
+/// RC transmitter (RadioMaster / Jumper T12) 5-stage signal conditioning pipeline
+/// and speed governor presets.
+///
+/// Contract v1 (`cli/CONTRACT.md`) only exposes a 24-bit digital action mask (`held: u32`)
+/// and pointer coordinates, with no USB HID analog gamepad axes. All driving inputs still
+/// flow through this deterministic conditioning layer so keyboard driving and the virtual
+/// T12 analog test harness share identical deadzone, expo, inversion, and governor rules.
+namespace game
+
+pub const DEFAULT_DEADZONE: f32 = 0.06
+pub const DEFAULT_EXPO: f32 = 0.30
+
+/// 4 progressive speed governor stops matching docs/GAME_DESIGN.md.
+pub const GOV_COUNT: u32 = 4
+pub const GOV_DEFAULT: u32 = 1
+
+@derive(Eq, Show)
+pub struct GovernorStop {
+    pub pct: u32
+    pub label: str
+    pub max_forward: f32
+    pub max_reverse: f32
+    pub accel: f32
+}
+
+pub fn governor_stop(idx: u32) -> GovernorStop {
+    if idx == 0 {
+        GovernorStop { pct: 25, label: "TURTLE", max_forward: 4.5, max_reverse: 2.25, accel: 6.5 }
+    } else if idx == 1 {
+        GovernorStop { pct: 45, label: "CRUISER", max_forward: 7.5, max_reverse: 3.75, accel: 10.5 }
+    } else if idx == 2 {
+        GovernorStop { pct: 70, label: "CLUB", max_forward: 11.5, max_reverse: 5.75, accel: 15.0 }
+    } else {
+        GovernorStop { pct: 100, label: "TURBO", max_forward: 15.5, max_reverse: 7.75, accel: 20.0 }
+    }
+}
+
+/// Per-axis calibration bounds measured from a real EdgeTX/OpenTX USB HID joystick
+/// (988..2012 us PWM mapped to [-1.0, +1.0]).
+@derive(Copy, Eq, Show)
+pub struct AxisCalibration {
+    pub raw_min: f32 = -1.0
+    pub raw_centre: f32 = 0.0
+    pub raw_max: f32 = 1.0
+    pub invert: bool = false
+    pub deadzone: f32 = DEFAULT_DEADZONE
+    pub expo: f32 = DEFAULT_EXPO
+    pub dual_rate: f32 = 1.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct T12Config {
+    pub throttle: AxisCalibration = AxisCalibration {}
+    pub steer: AxisCalibration = AxisCalibration {}
+    pub ratcheted_throttle: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct T12Raw {
+    pub throttle_axis: f32 = 0.0
+    pub steer_axis: f32 = 0.0
+    pub aux_governor_axis: f32 = 0.0
+    pub reverse_switch: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct T12Conditioned {
+    pub throttle: f32 = 0.0
+    pub steer: f32 = 0.0
+}
+
+/// Stage 1: asymmetric calibration normalisation eliminating radio trim drift.
+pub fn calibrate_axis(raw: f32, raw_min: f32, raw_centre: f32, raw_max: f32) -> f32 {
+    if !raw.is_finite() { return 0.0 }
+    if raw >= raw_centre {
+        let span = (raw_max - raw_centre).max(0.001)
+        ((raw - raw_centre) / span).clamp(0.0, 1.0)
+    } else {
+        let span = (raw_centre - raw_min).max(0.001)
+        -((raw_centre - raw) / span).clamp(0.0, 1.0)
+    }
+}
+
+/// Stage 3: smooth deadzone with continuous zero-jump rescaling outside [-dz, +dz].
+pub fn apply_deadzone(x: f32, deadzone: f32) -> f32 {
+    let dz = deadzone.clamp(0.0, 0.45)
+    let ax = x.abs()
+    if ax <= dz { return 0.0 }
+    let rescaled = ((ax - dz) / (1.0 - dz)).clamp(0.0, 1.0)
+    if x < 0.0 { -rescaled } else { rescaled }
+}
+
+/// Stage 4: RC cubic expo curve softening micro-twitch near centre while preserving 100% lock.
+pub fn apply_expo(x: f32, expo: f32) -> f32 {
+    let e = expo.clamp(0.0, 0.85)
+    let v = x.clamp(-1.0, 1.0)
+    (1.0 - e) * v + e * v * v * v
+}
+
+/// Full 5-stage pipeline: calibrate -> invert -> deadzone_rescale -> expo_curve -> dual_rate_cap.
+pub fn condition_axis(raw: f32, cal: AxisCalibration) -> f32 {
+    let norm = calibrate_axis(raw, cal.raw_min, cal.raw_centre, cal.raw_max)
+    let inv = if cal.invert { -norm } else { norm }
+    let dz = apply_deadzone(inv, cal.deadzone)
+    let curved = apply_expo(dz, cal.expo)
+    (curved * cal.dual_rate.clamp(0.0, 1.0)).clamp(-1.0, 1.0)
+}
+
+/// Conditions a virtual or bridged T12 HID frame into kart-ready throttle and steering.
+pub fn condition_t12(raw: T12Raw, cfg: T12Config) -> T12Conditioned {
+    let thr = if cfg.ratcheted_throttle {
+        let span = (cfg.throttle.raw_max - cfg.throttle.raw_min).max(0.001)
+        let norm01 = ((raw.throttle_axis - cfg.throttle.raw_min) / span).clamp(0.0, 1.0)
+        let inv01 = if cfg.throttle.invert { 1.0 - norm01 } else { norm01 }
+        let dz = apply_deadzone(inv01, cfg.throttle.deadzone)
+        let curved = apply_expo(dz, cfg.throttle.expo) * cfg.throttle.dual_rate.clamp(0.0, 1.0)
+        if raw.reverse_switch { -curved } else { curved }
+    } else {
+        condition_axis(raw.throttle_axis, cfg.throttle)
+    }
+    let steer = condition_axis(raw.steer_axis, cfg.steer)
+    T12Conditioned { throttle: thr, steer }
+}
+
+/// Maps a T12 3-position switch axis (-1 / 0 / +1) to governor stops 0..2 (Turtle / Cruiser / Club).
+pub fn t12_switch_to_governor(aux_axis: f32) -> u32 {
+    if aux_axis < -0.35 { 0 } else if aux_axis > 0.35 { 2 } else { 1 }
+}
+
+/// Smooths digital keyboard axes into an analog-like gimbal stick position so the on-screen
+/// T12 gimbal visualiser and steering feel calm and responsive.
+pub fn smooth_stick(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    let step = rate * dt
+    let diff = target - current
+    if diff.abs() <= step { target } else if diff > 0.0 { current + step } else { current - step }
+}

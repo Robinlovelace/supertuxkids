@@ -1,0 +1,165 @@
+/// Native Blood unit tests (`orc check --tests`) verifying:
+///   1. Car-relative Ackermann steering & AWAY vs TOWARD - FLIP! orientation reversal
+///   2. Reverse gear Ackermann yaw inversion
+///   3. Anti-cheat checkpoint ordering (reverse crossing and skipping rejected; full loop counts)
+///   4. Soft foam bumper non-sticking on head-on 90-degree impact
+///   5. T12 5-stage analog signal conditioning (calibration, inversion, 6% deadzone, 30% expo, dual-rate)
+///   6. Speed governor clamping across all 4 stops (25% / 45% / 70% / 100%)
+namespace game
+
+test "orientation classification matches south-facing camera thresholds" {
+    let cam_fwd = kit.AHEAD // North: (0, 0, -1)
+    assert classify_orientation(0.0, cam_fwd) == .Away
+    assert classify_orientation(-std.f32.HALF_PI, cam_fwd) == .Sideways
+    assert classify_orientation(std.f32.HALF_PI, cam_fwd) == .Sideways
+    assert classify_orientation(std.f32.PI, cam_fwd) == .TowardFlip
+}
+
+test "ackermann steering moves screen-right when AWAY and screen-left when TOWARD FLIP" {
+    // 1. Heading AWAY (North, yaw = 0): steering RIGHT (+1) must move kart +X (screen right).
+    let away = kart_at(0.0, 0.0, 0.0)
+    away.speed = 6.0
+    for _ in 0..24u32 {
+        let _ = step_kart(mut away, 0.8, 1.0, 1, kit.STEP)
+    }
+    assert away.x > 0.35
+
+    // 2. Heading TOWARD camera (South, yaw = PI): same steering RIGHT (+1) must move kart -X (screen left!).
+    let toward = kart_at(0.0, 0.0, std.f32.PI)
+    toward.speed = 6.0
+    for _ in 0..24u32 {
+        let _ = step_kart(mut toward, 0.8, 1.0, 1, kit.STEP)
+    }
+    assert toward.x < -0.35
+}
+
+test "ackermann reverse gear inverts yaw direction automatically" {
+    let fwd_kart = kart_at(0.0, 9.0, 0.0)
+    fwd_kart.speed = 3.0
+    let _ = step_kart(mut fwd_kart, 0.5, 1.0, 1, kit.STEP)
+    // Forward + steer right decreases CCW yaw.
+    assert fwd_kart.yaw < 0.0
+
+    let rev_kart = kart_at(0.0, 9.0, 0.0)
+    rev_kart.speed = -3.0
+    let _ = step_kart(mut rev_kart, -0.5, 1.0, 1, kit.STEP)
+    // Reverse + steer right increases CCW yaw (nose swings left as tail swings right).
+    assert rev_kart.yaw > 0.0
+}
+
+test "anti-cheat checkpoints reject reversing over start line and skipping gates" {
+    let prog = TrackProgress {}
+    // Reversing backward over start/finish (x: +0.5 -> -0.5 on South straight z = +9) must not count.
+    let e_rev = update_checkpoints(mut prog, 0.5, 9.0, -0.5, 9.0)
+    assert e_rev == .None
+    assert prog.laps == 0
+    assert prog.cp_next == 0
+
+    // Crossing South start/finish forward without visiting East/North/West must not count.
+    let e_skip = update_checkpoints(mut prog, -0.5, 9.0, 0.5, 9.0)
+    assert e_skip == .None
+    assert prog.laps == 0
+    assert prog.cp_next == 0
+
+    // Crossing West gate out of order (before East & North) must not count.
+    let e_oob = update_checkpoints(mut prog, -18.0, -0.5, -18.0, 0.5)
+    assert e_oob == .None
+    assert prog.cp_next == 0
+}
+
+test "ordered checkpoints East North West South increment lap and record lap time" {
+    let prog = TrackProgress {}
+    let e1 = update_checkpoints(mut prog, 18.0, 0.5, 18.0, -0.5)
+    assert e1 == .Checkpoint(1)
+    assert prog.cp_next == 1
+
+    let e2 = update_checkpoints(mut prog, 0.5, -9.0, -0.5, -9.0)
+    assert e2 == .Checkpoint(2)
+    assert prog.cp_next == 2
+
+    let e3 = update_checkpoints(mut prog, -18.0, -0.5, -18.0, 0.5)
+    assert e3 == .Checkpoint(3)
+    assert prog.cp_next == 3
+
+    // Advance 60 steps before crossing start/finish so lap time is non-zero.
+    for _ in 0..60u32 {
+        let _ = update_checkpoints(mut prog, -2.0, 9.0, -1.9, 9.0)
+    }
+    let e4 = update_checkpoints(mut prog, -0.5, 9.0, 0.5, 9.0)
+    assert e4 == .LapComplete(1)
+    assert prog.laps == 1
+    assert prog.cp_next == 0
+    assert prog.best_lap_secs > 0.9
+}
+
+test "soft foam borders bounce and glide without snagging on head-on 90 degree wall hit" {
+    // Place kart near outer South wall heading straight South (+Z, yaw = PI) at full throttle.
+    let k = kart_at(0.0, 10.8, std.f32.PI)
+    k.speed = 6.5
+    let hits: u32 = 0
+    for _ in 0..90u32 {
+        if step_kart(mut k, 1.0, 0.0, 1, kit.STEP) { hits += 1 }
+    }
+    let (offset, _, _) = oval_offset_and_normal(k.x, k.z)
+    // Kart must stay inside the playable corridor, register the bounce, align tangentially,
+    // and glide along the track instead of pinning nose-first against the wall.
+    assert hits >= 1
+    assert offset <= ROAD_HALF - KART_RADIUS + 0.05
+    assert k.speed > 2.5
+    assert k.x > 2.0
+}
+
+test "t12 signal conditioning handles trim calibration inversion deadzone and expo" {
+    let cal = AxisCalibration {
+        raw_min: -0.90,
+        raw_centre: 0.05,
+        raw_max: 0.95,
+        invert: false,
+        deadzone: 0.06,
+        expo: 0.30,
+        dual_rate: 1.0,
+    }
+    // Resting trim offset (+0.05) and small noise inside 6% deadzone must output exact 0.0.
+    assert condition_axis(0.05, cal) == 0.0
+    assert condition_axis(0.09, cal) == 0.0
+
+    // Just outside deadzone must start smoothly near zero (no step jump).
+    let edge = condition_axis(0.11, cal)
+    assert edge > 0.0 && edge < 0.04
+
+    // Half deflection with 30% expo must be softer than linear (0.7*0.5 + 0.3*0.125 = 0.3875).
+    let half_no_dz = apply_expo(0.5, 0.30)
+    assert half_no_dz > 0.38 && half_no_dz < 0.395
+
+    // Full deflection must still reach 1.0 full lock.
+    assert condition_axis(0.95, cal) > 0.999
+    assert condition_axis(-0.90, cal) < -0.999
+
+    // Inverted axis flips sign cleanly.
+    let inv_cal = AxisCalibration { invert: true, ..cal }
+    assert condition_axis(0.95, inv_cal) < -0.999
+
+    // Virtual T12 ratcheted throttle with reverse switch.
+    let cfg = T12Config { ratcheted_throttle: true }
+    let fwd = condition_t12(T12Raw { throttle_axis: 0.0, steer_axis: 0.5, reverse_switch: false }, cfg)
+    let rev = condition_t12(T12Raw { throttle_axis: 0.0, steer_axis: 0.5, reverse_switch: true }, cfg)
+    assert fwd.throttle > 0.30
+    assert rev.throttle < -0.30
+}
+
+test "speed governors clamp top forward speed across all 4 stops" {
+    let caps = [4.5f32, 7.5f32, 11.5f32, 15.5f32]
+    for idx in 0..4u32 {
+        let k = kart_at(-8.0, 9.0, -std.f32.HALF_PI)
+        for _ in 0..180u32 {
+            // Keep kart on straight centreline for pure top-speed measurement.
+            k.x = -8.0
+            k.z = 9.0
+            k.yaw = -std.f32.HALF_PI
+            let _ = step_kart(mut k, 1.0, 0.0, idx, kit.STEP)
+        }
+        let cap = caps[idx.to_u64()]
+        assert k.speed >= cap - 0.1
+        assert k.speed <= cap + 0.01
+    }
+}

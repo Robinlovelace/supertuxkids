@@ -1,0 +1,63 @@
+# Spike 1: `01-bloodlang` (Blood `0.0.26` WASM + Zero-Dep WebGL2/Canvas2D Host)
+
+Standalone Blood `0.0.26` implementation of the SuperKidsKarts RC trainer benchmark slice.
+
+All gameplay simulation runs in pure Blood (`caps: []`, zero external dependencies): fixed 60 Hz Ackermann bicycle steering, 4 progressive speed governors (`25% / 45% / 70% / 100%`), soft bouncy foam borders, 4 ordered anti-cheat checkpoints, Backyard Driveway Oval + optional Figure-8 geometry, 5-stage T12 RC signal conditioning (`calibrate -> invert -> 6% deadzone -> 30% expo -> dual-rate`), orientation classification (`AWAY` / `SIDEWAYS` / `TOWARD - FLIP!`), AI pace kart, and all 3 camera transforms (`Fixed Overhead`, `Elevated Driver's Stand`, `Chase Cam`).
+
+Blood compiles to a `48 KB` zero-import `web/skk.wasm` module consumed by a thin, zero-dependency HTML5 WebGL2 + Canvas2D + Web Gamepad API + Multi-Touch host, plus a verified `130 KB` stripped `android-arm64` shared library (`dist/libskk.so`).
+
+## Controls
+
+- `W/S` or `Up/Down`: Throttle and brake/reverse
+- `A/D` or `Left/Right`: Car-relative steering (Blue = car left, Orange = car right)
+- `1`, `2`, `3`, `4` or `G`: Speed governor (`25%` Turtle / `45%` Cruiser / `70%` Club / `100%` Turbo)
+- `C`: Cycle camera (`Fixed Overhead` -> `Elevated Driver's Stand` -> `Chase Cam`)
+- `F`: Toggle `Backyard Driveway Oval` / `Figure-8`
+- `R`: Reset karts and lap timer
+- USB HID T12 / Gamepad: Plug-and-play via Web Gamepad API (`navigator.getGamepads()`)
+- Touchscreens / Android: Simultaneous multi-touch on the bottom-left Throttle and bottom-right Steering gimbal wells, plus tappable top-right Governor and Camera pills
+
+## Build, Test, and Run
+
+Set the local Blood `0.0.26` toolchain environment (note: scope `BLOOD_CPU=-mno-simd128` to WASM builds only):
+
+```sh
+umask 0022
+export BLOOD_BIN=/home/robin/.gemini/antigravity/scratch/tool-probes/blood-0.0.26/blood
+export BLOOD_TOOLCHAIN=local
+export BLOOD_CC=/home/robin/Android/Sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
+export BLOOD_WASM_LD=/home/robin/.gemini/antigravity/scratch/tool-probes/orc-home/llvm-35.0/bin/wasm-ld
+export BLOOD_HOME=/home/robin/.gemini/antigravity/scratch/tool-probes/blood-home
+export BLOOD_CACHE_DIR=/home/robin/.gemini/antigravity/scratch/tool-probes/blood-cache
+export ANDROID_NDK_HOME=/home/robin/Android/Sdk/ndk/27.0.12077973
+```
+
+Typecheck, lint, and run all 7 native Blood unit tests:
+
+```sh
+$BLOOD_BIN check --all-errors
+$BLOOD_BIN lint
+$BLOOD_BIN test --engine native --show-output
+```
+
+Build the release WebAssembly module (`web/skk.wasm`) and Android ARM64 shared library (`dist/libskk.so`):
+
+```sh
+BLOOD_CPU=-mno-simd128 $BLOOD_BIN build skk --release --emit cdylib --target wasm32-unknown-unknown -o web/skk.wasm
+$BLOOD_BIN build skk --release --emit cdylib --target android-arm64 -o dist/libskk.so
+```
+
+Run the automated headless Playwright verification, 10 s FPS check, and `1280 x 720` screenshot capture:
+
+```sh
+python3 verify_playwright.py
+```
+
+Play interactively in any modern browser:
+
+```sh
+python3 -m http.server 8080 --directory web
+# Open http://127.0.0.1:8080/
+```
+
+See [BENCHMARK.md](BENCHMARK.md) for full measured compile times, frame-time distributions, bundle sizes, packaging matrix, and Blood ergonomics notes.

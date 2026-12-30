@@ -1,0 +1,22 @@
+# Showcases all 3 camera modes cleanly using short scripted inputs.
+seed 1
+level medium
+
+# Start in Fixed Overhead, drive cleanly on South straight & enter East curve.
+hold ahead 90
+hold left+ahead 36
+expect cam = overhead
+expect orient = away
+see overhead_away
+
+# Switch to Elevated Driver's Stand camera on East bend.
+tap cam
+hold left+ahead 36
+expect cam = driver_stand
+see driver_stand
+
+# Switch to Chase Cam.
+tap cam
+hold ahead 40
+expect cam = chase
+see chase_cam

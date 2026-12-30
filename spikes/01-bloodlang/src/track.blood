@@ -1,0 +1,249 @@
+namespace skk
+
+/// Backyard Driveway Oval (mode 0) and optional Figure-8 (mode 1) track geometry.
+/// Shared spec constants:
+/// - Oval outer arena: 40.0 x 26.0 world units centred at (0, 0)
+/// - South straight at y = -9.0, north straight at y = +9.0, straight length = 18.0
+/// - Semicircular ends radius = 9.0, road width = 6.5 (half width = 3.25)
+pub const OVAL_HALF_STRAIGHT: f32 = 9.0
+pub const OVAL_RADIUS: f32 = 9.0
+pub const ROAD_HALF_WIDTH: f32 = 3.25
+
+/// Figure-8 uses two C1-tangent touching circular corridors centred at (+/- 8.5, 0) with radius 8.5.
+pub const FIG8_CENTER_X: f32 = 8.5
+pub const FIG8_RADIUS: f32 = 8.5
+pub const FIG8_HALF_WIDTH: f32 = 3.0
+
+@derive(Copy)
+pub struct WallHit {
+    pub penetration: f32
+    pub nx: f32
+    pub ny: f32
+}
+
+/// Evaluates soft foam border penetration and inward push normal (pointing back onto road).
+pub fn track_wall_query(track_mode: u32, x: f32, y: f32, kart_radius: f32) -> WallHit {
+    if track_mode == 0u32 {
+        // Exact stadium SDF: distance to spine segment [-9, +9] x {0}
+        let cx = clamp_f32(x, -OVAL_HALF_STRAIGHT, OVAL_HALF_STRAIGHT)
+        let dx = x - cx
+        let dy = y
+        let r = std.f32.hypot(dx, dy)
+        let max_r = OVAL_RADIUS + ROAD_HALF_WIDTH - kart_radius
+        let min_r = OVAL_RADIUS - ROAD_HALF_WIDTH + kart_radius
+
+        if r > max_r {
+            let inv_r = if r > 0.0001 { 1.0 / r } else { 0.0 }
+            WallHit {
+                penetration: r - max_r,
+                nx: -dx * inv_r,
+                ny: -dy * inv_r,
+            }
+        } else if r < min_r {
+            if r > 0.0001 {
+                let inv_r = 1.0 / r
+                WallHit {
+                    penetration: min_r - r,
+                    nx: dx * inv_r,
+                    ny: dy * inv_r,
+                }
+            } else {
+                WallHit {
+                    penetration: min_r,
+                    nx: 0.0,
+                    ny: -1.0,
+                }
+            }
+        } else {
+            WallHit { penetration: 0.0, nx: 0.0, ny: 0.0 }
+        }
+    } else {
+        // Figure-8: union of two circular corridors centred at (+FIG8_CENTER_X, 0) and (-FIG8_CENTER_X, 0)
+        let dxl = x + FIG8_CENTER_X
+        let rl = std.f32.hypot(dxl, y)
+        let sd_l = std.f32.abs(rl - FIG8_RADIUS) - (FIG8_HALF_WIDTH - kart_radius)
+
+        let dxr = x - FIG8_CENTER_X
+        let rr = std.f32.hypot(dxr, y)
+        let sd_r = std.f32.abs(rr - FIG8_RADIUS) - (FIG8_HALF_WIDTH - kart_radius)
+
+        // Inside union iff min(sd_l, sd_r) <= 0
+        if sd_l <= 0.0 || sd_r <= 0.0 {
+            WallHit { penetration: 0.0, nx: 0.0, ny: 0.0 }
+        } else if sd_l <= sd_r {
+            let sign: f32 = if rl > FIG8_RADIUS { -1.0 } else { 1.0 }
+            let inv = if rl > 0.0001 { 1.0 / rl } else { 0.0 }
+            WallHit {
+                penetration: sd_l,
+                nx: sign * dxl * inv,
+                ny: sign * y * inv,
+            }
+        } else {
+            let sign: f32 = if rr > FIG8_RADIUS { -1.0 } else { 1.0 }
+            let inv = if rr > 0.0001 { 1.0 / rr } else { 0.0 }
+            WallHit {
+                penetration: sd_r,
+                nx: sign * dxr * inv,
+                ny: sign * y * inv,
+            }
+        }
+    }
+}
+
+/// Samples a closed-loop centreline point (x, y) and tangent (tx, ty) for parameter u in [0, 1).
+/// Used both by the AI pace kart and by the renderer to guarantee 100% geometry parity.
+@derive(Copy)
+pub struct TrackSample {
+    pub x: f32
+    pub y: f32
+    pub tx: f32
+    pub ty: f32
+}
+
+pub fn sample_oval(u_raw: f32) -> TrackSample {
+    let u = u_raw - std.f32.floor(u_raw)
+    let straight_len = 2.0 * OVAL_HALF_STRAIGHT
+    let arc_len = std.f32.PI * OVAL_RADIUS
+    let total_len = 2.0 * straight_len + 2.0 * arc_len
+    let s = u * total_len
+
+    // Start at south straight x = 0, heading +X (CCW around oval)
+    // Segment A: south straight right half [0 .. 9]
+    if s < OVAL_HALF_STRAIGHT {
+        TrackSample { x: s, y: -OVAL_RADIUS, tx: 1.0, ty: 0.0 }
+    } else if s < OVAL_HALF_STRAIGHT + arc_len {
+        // East semicircle from -pi/2 to +pi/2
+        let a = -std.f32.HALF_PI + ((s - OVAL_HALF_STRAIGHT) / OVAL_RADIUS)
+        let (sa, ca) = std.f32.sin_cos(a)
+        TrackSample {
+            x: OVAL_HALF_STRAIGHT + OVAL_RADIUS * ca,
+            y: OVAL_RADIUS * sa,
+            tx: -sa,
+            ty: ca,
+        }
+    } else if s < OVAL_HALF_STRAIGHT + arc_len + straight_len {
+        // North straight from +9 to -9
+        let d = s - (OVAL_HALF_STRAIGHT + arc_len)
+        TrackSample {
+            x: OVAL_HALF_STRAIGHT - d,
+            y: OVAL_RADIUS,
+            tx: -1.0,
+            ty: 0.0,
+        }
+    } else if s < OVAL_HALF_STRAIGHT + 2.0 * arc_len + straight_len {
+        // West semicircle from +pi/2 to 3*pi/2
+        let a = std.f32.HALF_PI + ((s - (OVAL_HALF_STRAIGHT + arc_len + straight_len)) / OVAL_RADIUS)
+        let (sa, ca) = std.f32.sin_cos(a)
+        TrackSample {
+            x: -OVAL_HALF_STRAIGHT + OVAL_RADIUS * ca,
+            y: OVAL_RADIUS * sa,
+            tx: -sa,
+            ty: ca,
+        }
+    } else {
+        // South straight left half [-9 .. 0]
+        let d = s - (OVAL_HALF_STRAIGHT + 2.0 * arc_len + straight_len)
+        TrackSample {
+            x: -OVAL_HALF_STRAIGHT + d,
+            y: -OVAL_RADIUS,
+            tx: 1.0,
+            ty: 0.0,
+        }
+    }
+}
+
+/// Smooth figure-8 centreline (two connected arcs crossing at (0, 0)):
+/// East lobe is traced CCW, West lobe is traced CW so the crossing flows seamlessly!
+pub fn sample_fig8(u_raw: f32) -> TrackSample {
+    let u = u_raw - std.f32.floor(u_raw)
+    // Intersection of two circles centred at (+/- 8.2, 0) with R = 9.0:
+    // cos(alpha) = 8.2 / 9.0 = 0.91111 -> alpha = acos(8.2/9.0) ~= 0.4248 rad
+    // Wait: a continuous figure-8 traced on the union of the two circles stays on
+    // the outer arcs (excluding the small lens):
+    // Right circle: angle from -(pi - alpha) CCW through 0 to +(pi - alpha), sweep = 2*(pi - alpha)
+    // Then smooth S-bridge through (0, 0) onto Left circle:
+    // Actually Gerono / Lissajous-like parametric curve stays squarely inside the two-circle corridor!
+    // Let's check exact arc joining:
+    // Right circle centre (+8.2, 0), radius 9.0 meets x = 0 at y = +/- sqrt(9^2 - 8.2^2) = +/- 3.709.
+    // Using exact tangent-matched two-circle curve:
+    // Half 1 (u in [0, 0.5)): East loop CCW around (+8.2, 0) from angle (-pi + 0.4248) -> (+pi - 0.4248)
+    // Half 2 (u in [0.5, 1.0)): West loop CW around (-8.2, 0) from angle (-0.4248) -> (-2*pi + 0.4248)
+    // Wait: check continuity at u=0.5!
+    // At end of East loop: angle = pi - 0.4248 -> x = 8.2 + 9*cos(pi - 0.4248) = 0.0, y = +3.709.
+    // On West loop at x=0, y=+3.709: angle = +0.4248! Moving CW goes to 0 -> -pi/2 -> -pi -> -3pi/2 -> -2pi + 0.4248!
+    // Wait: at angle = +0.4248 going CW, y goes DOWN toward 0, then -9, then 0, then +9, wait that crosses at (0, -3.709)!
+    // Let's use the exact crossing points:
+    // Right loop CCW from bottom crossing (0, -3.709) -> East (+17.2, 0) -> top crossing (0, +3.709).
+    // From top crossing (0, +3.709), we want to enter West loop going UP-LEFT (around top -> West -> bottom)!
+    //Wait: on West circle centred at (-8.2, 0), point (0, +3.709) is at angle +0.4248. Going CCW from +0.4248 goes to +pi/2 (top!), +pi (West!), +3pi/2 (bottom!), to 2*pi - 0.4248 which is (0, -3.709)!
+    // Wait: both loops CCW means at top crossing (0, +3.709) you'd turn sharply unless crossing through (0, 0).
+    // What if we go CCW on East loop and CW on West loop through the centre (0, 0)?
+    // Let's check: East loop CCW from top-left (-0.8, 0)? No! Use a clean classic lemniscate-stadium:
+    // Actually, for the figure-8, a classic smooth curve x(t) = 16.0 * sin(t), y(t) = 9.0 * sin(2*t) / (1 + 0.12 * cos(2*t))?
+    // Wait: for track_wall_query in Figure-8, let's check distance from the two circles:
+    // At t = 0: (0, 0) -> rl = 8.2, |rl - 9.0| = 0.8 <= 3.0! INSIDE!
+    // At t = pi/4: x = 11.31, y = 9.0 -> rr = hypot(3.11, 9.0) = 9.52, |9.52 - 9.0| = 0.52 <= 3.0! INSIDE!
+    // At t = pi/2: x = 16.0, y = 0.0 -> rr = 7.8, |7.8 - 9.0| = 1.2 <= 3.0! INSIDE!
+    // At t = 3pi/4: x = 11.31, y = -9.0 -> rr = 9.52, |9.52 - 9.0| = 0.52 <= 3.0! INSIDE!
+    // OH! x = 16.8 * sin(t), y = 9.0 * sin(2*t) has max offset from the two-circle union of only ~0.6 units!
+    // Let's check x = 16.8 * sin(t), y = 8.6 * sin(2*t):
+    // t = 0: (0, 0) -> r = 8.2 (err 0.8)
+    // t = pi/4: (11.88, 8.6) -> dxr = 3.68, rr = hypot(3.68, 8.6) = 9.35 (err 0.35)
+    // t = pi/2: (16.8, 0) -> dxr = 8.6, rr = 8.6 (err 0.4)
+    // t = 3pi/8: (15.52, 6.08) -> dxr = 7.32, rr = hypot(7.32, 6.08) = 9.51 (err 0.51)
+    // t = pi/8: (6.43, 6.08) -> dxr = -1.77, rr = hypot(-1.77, 6.08) = 6.33 -> err 2.67 (tight!).
+    // What if FIG8_CENTER_X = 8.5, FIG8_RADIUS = 8.5?
+    // Then at (0, 0), r = 8.5 (err 0.0!!).
+    // At t = pi/8: x = 16.5*sin(pi/8) = 6.31, y = 8.5*sin(pi/4) = 6.01 -> dxr = -2.19, rr = hypot(-2.19, 6.01) = 6.40 -> err 2.1.
+    // Even better: on two touching circles of radius 8.5 centred at (+/- 8.5, 0), a point on the RIGHT circle at angle theta is:
+    //   x = 8.5 + 8.5*cos(theta), y = 8.5*sin(theta).
+    //   Wait: at theta = pi, (x, y) = (0, 0), tangent going CCW is (0, -1) (heading South!).
+    //   On the LEFT circle centred at (-8.5, 0), point (0, 0) is at theta = 0, tangent going CW is (0, -1) (ALSO heading South!!).
+    //   THEY ARE C1 TANGENT CONTINUOUS AT (0, 0) WITH ZERO ERROR!!
+    // WAIT A SECOND! Check that!
+    // Right circle centre (+8.5, 0), R = 8.5:
+    //   theta from -pi to +pi (CCW):
+    //   At theta = -pi: (0, 0), tangent = (-sin(-pi), cos(-pi)) = (0, -1) -> wait: (-sin(-pi), cos(-pi)) = (0, -1)!
+    //   At theta = -pi/2: (+8.5, -8.5), tangent = (+1, 0) (East!)
+    //   At theta = 0: (+17.0, 0), tangent = (0, +1) (North / AWAY!)
+    //   At theta = +pi/2: (+8.5, +8.5), tangent = (-1, 0) (West!)
+    //   At theta = +pi: (0, 0), tangent = (0, -1) (South / TOWARD!)
+    // Now transition at (0, 0) onto Left circle centre (-8.5, 0), R = 8.5, going CW from theta = 0 to -2*pi:
+    //   At theta = 0: (0, 0), CW tangent = (sin(0), -cos(0)) = (0, -1) (EXACT MATCH: South / TOWARD!)
+    //   At theta = -pi/2: (-8.5, -8.5), CW tangent = (-1, 0) (West!)
+    //   At theta = -pi: (-17.0, 0), CW tangent = (0, +1) (North / AWAY!)
+    //   At theta = -3pi/2: (-8.5, +8.5), CW tangent = (+1, 0) (East!)
+    //   At theta = -2*pi: (0, 0), CW tangent = (0, -1) (EXACT MATCH BACK TO RIGHT CIRCLE!)
+    // Wait: that's two vertical-tangent touching circles (a figure-8 lying horizontally with C1 continuity AND exact 0.0 distance to the two-circle SDF!!).
+    let r = 8.5
+    if u < 0.5 {
+        // East lobe CCW: u in [0, 0.5) -> angle from -pi/2 (bottom) around to +3pi/2?
+        // Start at (0, 0) heading South (angle = -pi), sweep +2*pi to +pi:
+        let a = -std.f32.PI + u * 2.0 * std.f32.TAU
+        let (sa, ca) = std.f32.sin_cos(a)
+        TrackSample {
+            x: r + r * ca,
+            y: r * sa,
+            tx: -sa,
+            ty: ca,
+        }
+    } else {
+        // West lobe CW: u in [0.5, 1.0) -> angle from 0 down to -2*pi:
+        let a = -(u - 0.5) * 2.0 * std.f32.TAU
+        let (sa, ca) = std.f32.sin_cos(a)
+        TrackSample {
+            x: -r + r * ca,
+            y: r * sa,
+            tx: sa,
+            ty: -ca,
+        }
+    }
+}
+
+pub fn track_sample(track_mode: u32, u: f32) -> TrackSample {
+    if track_mode == 0u32 {
+        sample_oval(u)
+    } else {
+        sample_fig8(u)
+    }
+}

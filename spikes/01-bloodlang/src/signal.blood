@@ -1,0 +1,83 @@
+namespace skk
+
+/// Per-axis configuration for the 5-stage RC transmitter signal conditioning pipeline:
+/// raw -> calibrate(min, centre, max) -> invert -> deadzone_rescale -> expo -> dual_rate
+@derive(Copy, Eq, Show)
+pub struct AxisConfig {
+    pub min_val: f32 = -1.0
+    pub center_val: f32 = 0.0
+    pub max_val: f32 = 1.0
+    pub deadzone: f32 = 0.06
+    pub expo: f32 = 0.30
+    pub dual_rate: f32 = 1.0
+    pub invert: bool = false
+}
+
+pub fn AxisConfig.default_throttle() -> AxisConfig {
+    AxisConfig {
+        min_val: -1.0,
+        center_val: 0.0,
+        max_val: 1.0,
+        deadzone: 0.06,
+        expo: 0.30,
+        dual_rate: 1.0,
+        invert: false,
+    }
+}
+
+pub fn AxisConfig.default_steer() -> AxisConfig {
+    AxisConfig {
+        min_val: -1.0,
+        center_val: 0.0,
+        max_val: 1.0,
+        deadzone: 0.06,
+        expo: 0.30,
+        dual_rate: 1.0,
+        invert: false,
+    }
+}
+
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Deterministic 5-stage RC signal conditioning pipeline.
+pub fn condition_axis(raw: f32, cfg: AxisConfig) -> f32 {
+    // Stage 1: Calibration normalisation around resting centre
+    let norm: f32 = if raw >= cfg.center_val {
+        let span = cfg.max_val - cfg.center_val
+        if span > 0.0001 {
+            clamp_f32((raw - cfg.center_val) / span, 0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        let span = cfg.center_val - cfg.min_val
+        if span > 0.0001 {
+            clamp_f32((raw - cfg.center_val) / span, -1.0, 0.0)
+        } else {
+            0.0
+        }
+    }
+
+    // Stage 2: Channel inversion
+    let inv: f32 = if cfg.invert { -norm } else { norm }
+
+    // Stage 3: Smooth deadzone rescale
+    let dz = clamp_f32(cfg.deadzone, 0.0, 0.45)
+    let mag = std.f32.abs(inv)
+    let dz_out: f32 = if mag <= dz {
+        0.0
+    } else {
+        let scaled = (mag - dz) / (1.0 - dz)
+        if inv < 0.0 { -scaled } else { scaled }
+    }
+
+    // Stage 4: RC cubic expo curve: y = (1 - e)*x + e*x^3
+    let e = clamp_f32(cfg.expo, 0.0, 0.85)
+    let expo_out = (1.0 - e) * dz_out + e * dz_out * dz_out * dz_out
+
+    // Stage 5: Dual-rate cap
+    let dr = clamp_f32(cfg.dual_rate, 0.2, 1.0)
+    clamp_f32(expo_out * dr, -1.0, 1.0)
+}

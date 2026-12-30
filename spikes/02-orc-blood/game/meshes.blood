@@ -1,0 +1,368 @@
+/// Procedural 3D meshes built once in pure Blood (`kit.Mesh`) with vertex-painted shading,
+/// verified CCW outward normals, and zero external .glb assets.
+namespace game
+
+pub const MESH_ROAD: u32 = 0
+pub const MESH_BUMPER: u32 = 1
+pub const MESH_CONE: u32 = 2
+pub const MESH_KART_BODY: u32 = 3
+pub const MESH_ARROW_LEFT: u32 = 4
+pub const MESH_ARROW_RIGHT: u32 = 5
+pub const MESH_TREE_LEAVES: u32 = 6
+pub const MESH_GRASS_TUFT: u32 = 7
+
+pub fn build_meshes() -> Vec<kit.Mesh> {
+    [
+        build_oval_road_mesh(),
+        build_bumper_mesh(),
+        build_cone_mesh(),
+        build_kart_body_mesh(),
+        build_turn_arrow_mesh(-1.0),
+        build_turn_arrow_mesh(1.0),
+        build_tree_leaves_mesh(),
+        build_grass_tuft_mesh(),
+    ]
+}
+
+/// Helper: adds one vertex-painted CCW quad with automatic face normal.
+priv fn painted_quad(mut m: kit.Mesh, a: kit.Vec3, b: kit.Vec3, c: kit.Vec3, d: kit.Vec3, light: kit.Vec3) {
+    let n = b.minus(a).cross(c.minus(a)).unit()
+    if n == (kit.Vec3 {}) { return }
+    let i0 = m.painted(a, n, light)
+    let i1 = m.painted(b, n, light)
+    let i2 = m.painted(c, n, light)
+    let i3 = m.painted(d, n, light)
+    m.join(i0, i1, i2)
+    m.join(i0, i2, i3)
+}
+
+/// Mesh 0: Backyard Driveway Oval road ribbon with concrete edge kerbs, dark worn racing
+/// groove, and white dashed centreline, built smoothly across 96 segments.
+priv fn build_oval_road_mesh() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let segs: u32 = 96
+    let y_top: f32 = 0.03
+    let y_bot: f32 = -0.04
+    let y_dash: f32 = 0.038
+
+    let col_kerb = kit.rgb(0xCEC8BC).light()
+    let col_edge = kit.rgb(0x52575F).light()
+    let col_asphalt = kit.rgb(0x3E434B).light()
+    let col_dash = kit.rgb(0xE8E4D8).light()
+    let col_skirt = kit.rgb(0x7C766C).light()
+
+    // Radial bands across the 6.5 m road: inner kerb, inner lane, outer lane, outer kerb.
+    let offsets = [-ROAD_HALF, -ROAD_HALF + 0.28, -0.35, 0.35, ROAD_HALF - 0.28, ROAD_HALF]
+    let band_cols = [col_kerb, col_edge, col_asphalt, col_edge, col_kerb]
+
+    for i in 0..segs {
+        let s0 = i.to_f32() / segs.to_f32()
+        let s1 = (i + 1).to_f32() / segs.to_f32()
+
+        for b in 0..5u64 {
+            let r0 = offsets[b]
+            let r1 = offsets[b + 1]
+            let (x00, z00, _, _) = oval_point(s0, r0)
+            let (x01, z01, _, _) = oval_point(s0, r1)
+            let (x11, z11, _, _) = oval_point(s1, r1)
+            let (x10, z10, _, _) = oval_point(s1, r0)
+            // Slight alternating surface tone keeps asphalt from looking flat plastic.
+            let shade = if i % 2 == 0 { 1.0f32 } else { 0.96f32 }
+            let light = band_cols[b].times(shade)
+            let p00 = kit.vec3(x00, y_top, z00)
+            let p01 = kit.vec3(x01, y_top, z01)
+            let p11 = kit.vec3(x11, y_top, z11)
+            let p10 = kit.vec3(x10, y_top, z10)
+            let i0 = m.painted(p00, kit.UP, light)
+            let i1 = m.painted(p01, kit.UP, light)
+            let i2 = m.painted(p11, kit.UP, light)
+            let i3 = m.painted(p10, kit.UP, light)
+            m.join(i0, i1, i2)
+            m.join(i0, i2, i3)
+        }
+
+        // Dashed white centreline (every other segment, skipping near start/finish).
+        if i % 2 == 0 && i != 8 && i != 9 && i != 10 {
+            let (x00, z00, _, _) = oval_point(s0, -0.09)
+            let (x01, z01, _, _) = oval_point(s0, 0.09)
+            let (x11, z11, _, _) = oval_point(s1, 0.09)
+            let (x10, z10, _, _) = oval_point(s1, -0.09)
+            let i0 = m.painted(kit.vec3(x00, y_dash, z00), kit.UP, col_dash)
+            let i1 = m.painted(kit.vec3(x01, y_dash, z01), kit.UP, col_dash)
+            let i2 = m.painted(kit.vec3(x11, y_dash, z11), kit.UP, col_dash)
+            let i3 = m.painted(kit.vec3(x10, y_dash, z10), kit.UP, col_dash)
+            m.join(i0, i1, i2)
+            m.join(i0, i2, i3)
+        }
+
+        // Outer and inner bevelled curb skirts so the road grounds into the grass cleanly.
+        let (ox0, oz0, _, _) = oval_point(s0, ROAD_HALF)
+        let (ox1, oz1, _, _) = oval_point(s1, ROAD_HALF)
+        painted_quad(
+            mut m,
+            kit.vec3(ox0, y_top, oz0),
+            kit.vec3(ox0, y_bot, oz0),
+            kit.vec3(ox1, y_bot, oz1),
+            kit.vec3(ox1, y_top, oz1),
+            col_skirt,
+        )
+        let (ix0, iz0, _, _) = oval_point(s0, -ROAD_HALF)
+        let (ix1, iz1, _, _) = oval_point(s1, -ROAD_HALF)
+        painted_quad(
+            mut m,
+            kit.vec3(ix0, y_top, iz0),
+            kit.vec3(ix1, y_top, iz1),
+            kit.vec3(ix1, y_bot, iz1),
+            kit.vec3(ix0, y_bot, iz0),
+            col_skirt,
+        )
+    }
+    m
+}
+
+/// Mesh 1: Rounded horizontal soft foam bumper segment (unit length along -Z..+Z, diameter 1).
+priv fn build_bumper_mesh() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let sides: u32 = 12
+    let half_len: f32 = 0.5
+    let radius: f32 = 0.5
+    for k in 0..sides {
+        let a0 = k.to_f32() * std.f32.TAU / sides.to_f32()
+        let a1 = ((k + 1) % sides).to_f32() * std.f32.TAU / sides.to_f32()
+        let (x0, y0) = (a0.cos() * radius, a0.sin() * radius)
+        let (x1, y1) = (a1.cos() * radius, a1.sin() * radius)
+        let n0 = kit.vec3(a0.cos(), a0.sin(), 0.0)
+        let n1 = kit.vec3(a1.cos(), a1.sin(), 0.0)
+        let shade0 = 0.78 + 0.22 * (a0.sin() * 0.5 + 0.5)
+        let shade1 = 0.78 + 0.22 * (a1.sin() * 0.5 + 0.5)
+        let l0 = kit.vec3(shade0, shade0, shade0)
+        let l1 = kit.vec3(shade1, shade1, shade1)
+
+        // Side strip along Z (CCW outward normals seen from outside).
+        let i0 = m.painted(kit.vec3(x0, y0, half_len), n0, l0)
+        let i1 = m.painted(kit.vec3(x1, y1, half_len), n1, l1)
+        let i2 = m.painted(kit.vec3(x1, y1, -half_len), n1, l1)
+        let i3 = m.painted(kit.vec3(x0, y0, -half_len), n0, l0)
+        m.join(i0, i2, i1)
+        m.join(i0, i3, i2)
+
+        // Front (-Z) and back (+Z) end caps.
+        let cap = kit.vec3(0.76, 0.76, 0.76)
+        let c_back = m.painted(kit.vec3(0.0, 0.0, half_len), kit.vec3(0.0, 0.0, 1.0), cap)
+        let b0 = m.painted(kit.vec3(x0, y0, half_len), kit.vec3(0.0, 0.0, 1.0), cap)
+        let b1 = m.painted(kit.vec3(x1, y1, half_len), kit.vec3(0.0, 0.0, 1.0), cap)
+        m.join(c_back, b0, b1)
+
+        let c_front = m.painted(kit.vec3(0.0, 0.0, -half_len), kit.AHEAD, cap)
+        let f0 = m.painted(kit.vec3(x0, y0, -half_len), kit.AHEAD, cap)
+        let f1 = m.painted(kit.vec3(x1, y1, -half_len), kit.AHEAD, cap)
+        m.join(c_front, f1, f0)
+    }
+    m
+}
+
+/// Mesh 2: Tapered backyard RC training cone with weighted base and reflective white stripe.
+priv fn build_cone_mesh() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let sides: u32 = 12
+    let orange = kit.rgb(0xFF6A1A).light()
+    let white = kit.rgb(0xF0ECE4).light()
+    let base_col = kit.rgb(0x2D3138).light()
+
+    // Base plinth.
+    let bh: f32 = 0.06
+    let br: f32 = 0.30
+    painted_quad(
+        mut m,
+        kit.vec3(-br, bh, br),
+        kit.vec3(br, bh, br),
+        kit.vec3(br, bh, -br),
+        kit.vec3(-br, bh, -br),
+        base_col,
+    )
+    // Cone frustum bands (y0, y1, r0, r1, color).
+    let bands = [
+        (0.06f32, 0.34f32, 0.24f32, 0.16f32, orange),
+        (0.34f32, 0.50f32, 0.16f32, 0.115f32, white),
+        (0.50f32, 0.78f32, 0.115f32, 0.045f32, orange),
+    ]
+    for (y0, y1, r0, r1, col) in bands {
+        for k in 0..sides {
+            let a0 = k.to_f32() * std.f32.TAU / sides.to_f32()
+            let a1 = ((k + 1) % sides).to_f32() * std.f32.TAU / sides.to_f32()
+            // a0 -> a1 goes CCW from above if x = sin(a), z = cos(a).
+            let p00 = kit.vec3(a0.sin() * r0, y0, a0.cos() * r0)
+            let p10 = kit.vec3(a1.sin() * r0, y0, a1.cos() * r0)
+            let p11 = kit.vec3(a1.sin() * r1, y1, a1.cos() * r1)
+            let p01 = kit.vec3(a0.sin() * r1, y1, a0.cos() * r1)
+            painted_quad(mut m, p00, p10, p11, p01, col)
+        }
+    }
+    m
+}
+
+/// Mesh 3: Sculpted wedge RC kart chassis (length 1.80 m along -Z..+Z, width ~1.06 m).
+/// Tinted by Thing.color so player (Red) and AI pace kart (Purple) share one clean chassis mesh.
+priv fn build_kart_body_mesh() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    // 5 cross-section stations from nose (-0.90) to tail (+0.90):
+    // (z, half_width_bot, half_width_top, y_bot, y_top)
+    let stations = [
+        (-0.90f32, 0.30f32, 0.24f32, 0.16f32, 0.28f32), // front nose bumper
+        (-0.46f32, 0.50f32, 0.40f32, 0.14f32, 0.42f32), // sloped hood crest
+        (0.10f32,  0.54f32, 0.46f32, 0.14f32, 0.44f32), // wide sidepods
+        (0.68f32,  0.52f32, 0.44f32, 0.15f32, 0.50f32), // rear engine deck
+        (0.90f32,  0.44f32, 0.36f32, 0.18f32, 0.44f32), // rear tail fascia
+    ]
+
+    let top_light = kit.vec3(1.0, 1.0, 1.0)
+    let side_light = kit.vec3(0.86, 0.86, 0.86)
+    let under_light = kit.vec3(0.55, 0.55, 0.55)
+
+    for i in 0..stations.len() - 1 {
+        let (z0, wb0, wt0, yb0, yt0) = stations[i]
+        let (z1, wb1, wt1, yb1, yt1) = stations[i + 1]
+
+        let tl0 = kit.vec3(-wt0, yt0, z0)
+        let tr0 = kit.vec3(wt0, yt0, z0)
+        let tl1 = kit.vec3(-wt1, yt1, z1)
+        let tr1 = kit.vec3(wt1, yt1, z1)
+
+        let bl0 = kit.vec3(-wb0, yb0, z0)
+        let br0 = kit.vec3(wb0, yb0, z0)
+        let bl1 = kit.vec3(-wb1, yb1, z1)
+        let br1 = kit.vec3(wb1, yb1, z1)
+
+        // Top deck (normal +Y, CCW from above: tl1 -> tr1 -> tr0 -> tl0).
+        painted_quad(mut m, tl1, tr1, tr0, tl0, top_light)
+        // Bottom belly (normal -Y).
+        painted_quad(mut m, bl0, br0, br1, bl1, under_light)
+        // Right flank (+X): br1 -> br0 -> tr0 -> tr1.
+        painted_quad(mut m, br1, br0, tr0, tr1, side_light)
+        // Left flank (-X): bl0 -> bl1 -> tl1 -> tl0.
+        painted_quad(mut m, bl0, bl1, tl1, tl0, side_light)
+    }
+
+    // Front nose cap (-Z normal: bl0 -> tl0 -> tr0 -> br0 -> wait check CCW looking at -Z from -Z!).
+    // From -Z looking toward +Z, +X is to the left and -X is to the right, so CCW is br0 -> tr0 -> tl0 -> bl0.
+    // Check: (tr0 - br0) x (tl0 - br0) = (0, +h, 0) x (-w, +h, 0) = (0, 0, +h*w) -> +Z! So reverse for -Z!
+    // Check bl0 -> tl0 -> tr0 -> br0: (tl0 - bl0) x (tr0 - bl0) = (0, +h, 0) x (+w, +h, 0) = (0, 0, -h*w) -> -Z!
+    let (zn, wbn, wtn, ybn, ytn) = stations[0]
+    painted_quad(
+        mut m,
+        kit.vec3(-wbn, ybn, zn),
+        kit.vec3(-wtn, ytn, zn),
+        kit.vec3(wtn, ytn, zn),
+        kit.vec3(wbn, ybn, zn),
+        side_light,
+    )
+    // Rear tail cap (+Z normal): br -> tr -> tl -> bl.
+    let (zr, wbr, wtr, ybr, ytr) = stations[stations.len() - 1]
+    painted_quad(
+        mut m,
+        kit.vec3(wbr, ybr, zr),
+        kit.vec3(wtr, ytr, zr),
+        kit.vec3(-wtr, ytr, zr),
+        kit.vec3(-wbr, ybr, zr),
+        side_light,
+    )
+    m
+}
+
+/// Meshes 4 & 5: Car-attached curved turn arrows (side = -1.0 for car-LEFT Blue, +1.0 for car-RIGHT Orange).
+/// Positioned in kart-local coordinates beside the front fender so they read unmistakably from overhead.
+priv fn build_turn_arrow_mesh(side: f32) -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let y_top: f32 = 0.045
+    let y_bot: f32 = 0.005
+    let bright = kit.vec3(1.0, 1.0, 1.0)
+    let edge = kit.vec3(0.75, 0.75, 0.75)
+
+    // Smooth curved shaft sweeping outward from beside front fender in the turn direction.
+    // Built with perpendicular cross-sections so shaft and symmetrical arrowhead meet seamlessly.
+    let centers = [
+        (0.84f32, -0.22f32, 0.14f32, -0.99f32),
+        (0.92f32, -0.60f32, 0.36f32, -0.93f32),
+        (1.10f32, -0.92f32, 0.66f32, -0.75f32),
+        (1.36f32, -1.14f32, 0.88f32, -0.47f32),
+    ]
+    let hw: f32 = 0.145
+    let inner_pts: Vec<(f32, f32)> = []
+    let outer_pts: Vec<(f32, f32)> = []
+    for (cx, cz, tx, tz) in centers {
+        // Outward perpendicular to tangent (tx, tz) on the +X side is (-tz, tx).
+        let ox = -tz
+        let oz = tx
+        inner_pts.push((cx - ox * hw, cz - oz * hw))
+        outer_pts.push((cx + ox * hw, cz + oz * hw))
+    }
+
+    for i in 0..inner_pts.len() - 1 {
+        let (ix0, iz0) = inner_pts[i]
+        let (ox0, oz0) = outer_pts[i]
+        let (ix1, iz1) = inner_pts[i + 1]
+        let (ox1, oz1) = outer_pts[i + 1]
+
+        let a = kit.vec3(ix0 * side, y_top, iz0)
+        let b = kit.vec3(ox0 * side, y_top, oz0)
+        let c = kit.vec3(ox1 * side, y_top, oz1)
+        let d = kit.vec3(ix1 * side, y_top, iz1)
+        if side > 0.0 {
+            painted_quad(mut m, a, b, c, d, bright)
+        } else {
+            painted_quad(mut m, b, a, d, c, bright)
+        }
+        let ab = kit.vec3(ox0 * side, y_bot, oz0)
+        let cb = kit.vec3(ox1 * side, y_bot, oz1)
+        if side > 0.0 {
+            painted_quad(mut m, b, ab, cb, c, edge)
+        } else {
+            painted_quad(mut m, c, cb, ab, b, edge)
+        }
+    }
+
+    // Symmetrical pointed arrowhead squarely aligned with the final shaft tangent.
+    let (ex, ez, tx, tz) = centers[centers.len() - 1]
+    let ox = -tz
+    let oz = tx
+    let head_hw: f32 = 0.30
+    let head_len: f32 = 0.44
+    let tip = kit.vec3((ex + tx * head_len) * side, y_top, ez + tz * head_len)
+    let wing_out = kit.vec3((ex + ox * head_hw) * side, y_top, ez + oz * head_hw)
+    let wing_in = kit.vec3((ex - ox * head_hw) * side, y_top, ez - oz * head_hw)
+    let (v0, v1, v2) = if side > 0.0 {
+        (m.painted(wing_in, kit.UP, bright), m.painted(wing_out, kit.UP, bright), m.painted(tip, kit.UP, bright))
+    } else {
+        (m.painted(wing_out, kit.UP, bright), m.painted(wing_in, kit.UP, bright), m.painted(tip, kit.UP, bright))
+    }
+    m.join(v0, v1, v2)
+    m
+}
+
+/// Mesh 6: Backyard tree canopy built from real procedural leaves (`kit.leaves_on`).
+priv fn build_tree_leaves_mesh() -> kit.Mesh {
+    let crown = kit.ball_mesh(8)
+    kit.leaves_on(
+        crown,
+        kit.Leaf {
+            long: 0.28,
+            wide: 0.72,
+            many: 145.0,
+            deep: 0.22,
+            up: 0.35,
+            color: kit.rgb(0x4E8238),
+            dark: kit.rgb(0x284A1E),
+            young: kit.rgb(0x88B24A),
+            dry: kit.rgb(0x7A6C38),
+        },
+        42,
+    )
+}
+
+/// Mesh 7: Backyard grass tuft cluster (`kit.tuft`) for grounding fence posts and stand legs.
+priv fn build_grass_tuft_mesh() -> kit.Mesh {
+    let m = kit.Mesh.new()
+    let r = kit.dice(7, "tufts")
+    kit.tuft(mut m, mut r, kit.vec3(0.0, 0.0, 0.0), 0.38, 18, kit.rgb(0x52883A), kit.rgb(0x8C8244))
+    m
+}

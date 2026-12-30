@@ -1,0 +1,334 @@
+namespace skk
+
+/// Camera modes:
+/// 0 = Fixed Overhead (stationary high-angle framing 100% of track)
+/// 1 = Elevated Driver's Stand (stationary rostrum beside south straight, gentle look-at pan)
+/// 2 = Chase Cam (behind-the-kart comparison view)
+pub const CAM_OVERHEAD: u32 = 0u32
+pub const CAM_DRIVERS_STAND: u32 = 1u32
+pub const CAM_CHASE: u32 = 2u32
+
+/// Snapshot float count exported to the host renderer/HUD.
+pub const SNAPSHOT_LEN: u64 = 48u64
+
+@derive(Copy)
+pub struct CameraState {
+    pub mode: u32
+    pub eye_x: f32
+    pub eye_y: f32
+    pub eye_z: f32
+    pub at_x: f32
+    pub at_y: f32
+    pub at_z: f32
+    pub fov_deg: f32
+    pub chase_yaw: f32
+    pub fwd_2d_x: f32
+    pub fwd_2d_y: f32
+}
+
+pub fn CameraState.init(mode: u32, px: f32, py: f32, pyaw: f32) -> CameraState {
+    if mode == CAM_OVERHEAD {
+        CameraState {
+            mode: CAM_OVERHEAD,
+            eye_x: 0.0,
+            eye_y: -17.5,
+            eye_z: 46.5,
+            at_x: 0.0,
+            at_y: -1.2,
+            at_z: 0.0,
+            fov_deg: 37.5,
+            chase_yaw: pyaw,
+            fwd_2d_x: 0.0,
+            fwd_2d_y: 1.0,
+        }
+    } else if mode == CAM_DRIVERS_STAND {
+        CameraState {
+            mode: CAM_DRIVERS_STAND,
+            eye_x: 0.0,
+            eye_y: -22.5,
+            eye_z: 11.5,
+            at_x: clamp_f32(px * 0.42, -7.5, 7.5),
+            at_y: clamp_f32(py * 0.35, -4.0, 4.0),
+            at_z: 0.3,
+            fov_deg: 46.0,
+            chase_yaw: pyaw,
+            fwd_2d_x: 0.0,
+            fwd_2d_y: 1.0,
+        }
+    } else {
+        let (sy, cy) = std.f32.sin_cos(pyaw)
+        CameraState {
+            mode: CAM_CHASE,
+            eye_x: px - cy * 5.2,
+            eye_y: py - sy * 5.2,
+            eye_z: 2.5,
+            at_x: px + cy * 2.5,
+            at_y: py + sy * 2.5,
+            at_z: 0.55,
+            fov_deg: 48.0,
+            chase_yaw: pyaw,
+            fwd_2d_x: cy,
+            fwd_2d_y: sy,
+        }
+    }
+}
+
+pub fn update_camera(mut cam: CameraState, px: f32, py: f32, pyaw: f32) {
+    if cam.mode == CAM_OVERHEAD {
+        // Stationary high-angle viewpoint: zero pan or yaw rotation
+        cam.eye_x = 0.0
+        cam.eye_y = -17.5
+        cam.eye_z = 46.5
+        cam.at_x = 0.0
+        cam.at_y = -1.2
+        cam.at_z = 0.0
+        cam.fov_deg = 37.5
+        cam.fwd_2d_x = 0.0
+        cam.fwd_2d_y = 1.0
+    } else if cam.mode == CAM_DRIVERS_STAND {
+        // Stationary world-anchored rostrum beside south straight; gently pans look-at only
+        cam.eye_x = 0.0
+        cam.eye_y = -22.5
+        cam.eye_z = 11.5
+        let target_at_x = clamp_f32(px * 0.45, -8.0, 8.0)
+        let target_at_y = clamp_f32(py * 0.38, -4.5, 4.5)
+        cam.at_x = cam.at_x + (target_at_x - cam.at_x) * 0.12
+        cam.at_y = cam.at_y + (target_at_y - cam.at_y) * 0.12
+        cam.at_z = 0.35
+        // Gentle zoom breathing within tight bounds
+        let dist_factor = clamp_f32((py + 12.0) / 24.0, 0.0, 1.0)
+        let target_fov = 48.0 - dist_factor * 7.0
+        cam.fov_deg = cam.fov_deg + (target_fov - cam.fov_deg) * 0.08
+        // Stationary south-facing driver's stand reference direction (+Y north)
+        cam.fwd_2d_x = 0.0
+        cam.fwd_2d_y = 1.0
+    } else {
+        // Chase Cam with smooth yaw damping
+        let yaw_err = wrap_angle(pyaw - cam.chase_yaw)
+        cam.chase_yaw = wrap_angle(cam.chase_yaw + yaw_err * 0.14)
+        let (sy, cy) = std.f32.sin_cos(cam.chase_yaw)
+        let target_ex = px - cy * 5.2
+        let target_ey = py - sy * 5.2
+        cam.eye_x = cam.eye_x + (target_ex - cam.eye_x) * 0.22
+        cam.eye_y = cam.eye_y + (target_ey - cam.eye_y) * 0.22
+        cam.eye_z = 2.5
+        cam.at_x = px + cy * 2.4
+        cam.at_y = py + sy * 2.4
+        cam.at_z = 0.55
+        cam.fov_deg = 48.0
+        cam.fwd_2d_x = cy
+        cam.fwd_2d_y = sy
+    }
+}
+
+pub struct GameState {
+    pub player: Kart
+    pub ai: Kart
+    pub ai_u: f32
+    pub throttle_cfg: AxisConfig
+    pub steer_cfg: AxisConfig
+    pub governor_level: u32
+    pub track_mode: u32
+    pub camera: CameraState
+    pub cmd_throttle: f32
+    pub cmd_steer: f32
+    pub raw_throttle: f32
+    pub raw_steer: f32
+    pub orient_code: u32
+    pub orient_dot: f32
+    pub input_source: u32 // 0 = KB, 1 = T12/HID Gamepad, 2 = Multi-Touch
+    pub total_time: f32
+    pub tick_count: u64
+}
+
+pub fn GameState.new() -> GameState {
+    let player = Kart.spawn(-0.6, -9.0, 0.0)
+    let ai = Kart.spawn(17.5, -2.6, 1.26)
+    let cam = CameraState.init(CAM_OVERHEAD, player.x, player.y, player.yaw)
+    let (ocode, odot) = classify_orientation(player.yaw, cam.fwd_2d_x, cam.fwd_2d_y)
+    GameState {
+        player: player,
+        ai: ai,
+        ai_u: 0.21,
+        throttle_cfg: AxisConfig.default_throttle(),
+        steer_cfg: AxisConfig.default_steer(),
+        governor_level: 1u32, // Default 45% Backyard Cruiser
+        track_mode: 0u32,     // Default Backyard Driveway Oval
+        camera: cam,
+        cmd_throttle: 0.0,
+        cmd_steer: 0.0,
+        raw_throttle: 0.0,
+        raw_steer: 0.0,
+        orient_code: ocode,
+        orient_dot: odot,
+        input_source: 0u32,
+        total_time: 0.0,
+        tick_count: 0u64,
+    }
+}
+
+pub fn reset_positions(mut s: GameState) {
+    if s.track_mode == 0u32 {
+        s.player = Kart.spawn(-0.6, -9.0, 0.0)
+        s.ai = Kart.spawn(17.5, -2.6, 1.26)
+        s.ai_u = 0.21
+    } else {
+        // Figure-8 start at (0, 0) heading South (-pi/2) into the East lobe
+        s.player = Kart.spawn(0.0, 0.8, -std.f32.HALF_PI)
+        s.ai = Kart.spawn(1.4, -3.5, -0.95)
+        s.ai_u = 0.09
+    }
+    s.camera = CameraState.init(s.camera.mode, s.player.x, s.player.y, s.player.yaw)
+    let (ocode, odot) = classify_orientation(s.player.yaw, s.camera.fwd_2d_x, s.camera.fwd_2d_y)
+    s.orient_code = ocode
+    s.orient_dot = odot
+    s.cmd_throttle = 0.0
+    s.cmd_steer = 0.0
+    s.raw_throttle = 0.0
+    s.raw_steer = 0.0
+}
+
+pub fn set_camera_mode(mut s: GameState, mode: u32) {
+    let m = if mode > 2u32 { 0u32 } else { mode }
+    s.camera = CameraState.init(m, s.player.x, s.player.y, s.player.yaw)
+    let (ocode, odot) = classify_orientation(s.player.yaw, s.camera.fwd_2d_x, s.camera.fwd_2d_y)
+    s.orient_code = ocode
+    s.orient_dot = odot
+}
+
+pub fn cycle_camera_mode(mut s: GameState) {
+    let next = (s.camera.mode + 1u32) % 3u32
+    set_camera_mode(mut s, next)
+}
+
+pub fn set_governor_level(mut s: GameState, level: u32) {
+    s.governor_level = if level > 3u32 { 3u32 } else { level }
+}
+
+pub fn cycle_governor_level(mut s: GameState) {
+    s.governor_level = (s.governor_level + 1u32) % 4u32
+}
+
+pub fn toggle_track_mode(mut s: GameState) {
+    s.track_mode = if s.track_mode == 0u32 { 1u32 } else { 0u32 }
+    reset_positions(mut s)
+}
+
+@derive(Copy)
+pub struct StepInput {
+    pub kb_throttle: f32
+    pub kb_steer: f32
+    pub raw_joy_throttle: f32
+    pub raw_joy_steer: f32
+    pub joy_active: bool
+    pub touch_throttle: f32
+    pub touch_steer: f32
+    pub touch_active: bool
+}
+
+/// Runs one deterministic 60 Hz simulation step.
+/// Priority of input sources: Touch (if active) > USB HID / T12 Gamepad (if active and non-zero or no KB) > Keyboard.
+pub fn step_game(mut s: GameState, inp: StepInput) {
+    let joy_t = if inp.joy_active { condition_axis(inp.raw_joy_throttle, s.throttle_cfg) } else { 0.0 }
+    let joy_s = if inp.joy_active { condition_axis(inp.raw_joy_steer, s.steer_cfg) } else { 0.0 }
+    let kb_used = std.f32.abs(inp.kb_throttle) > 0.01 || std.f32.abs(inp.kb_steer) > 0.01
+    let joy_used = inp.joy_active && (std.f32.abs(joy_t) > 0.001 || std.f32.abs(joy_s) > 0.001)
+
+    if inp.touch_active {
+        s.input_source = 2u32
+        s.raw_throttle = clamp_f32(inp.touch_throttle, -1.0, 1.0)
+        s.raw_steer = clamp_f32(inp.touch_steer, -1.0, 1.0)
+        // Touch thumb wells also benefit from smooth deadzone + mild expo
+        s.cmd_throttle = condition_axis(s.raw_throttle, s.throttle_cfg)
+        s.cmd_steer = condition_axis(s.raw_steer, s.steer_cfg)
+    } else if joy_used || (inp.joy_active && !kb_used) {
+        s.input_source = 1u32
+        s.raw_throttle = clamp_f32(inp.raw_joy_throttle, -1.0, 1.0)
+        s.raw_steer = clamp_f32(inp.raw_joy_steer, -1.0, 1.0)
+        s.cmd_throttle = joy_t
+        s.cmd_steer = joy_s
+    } else {
+        s.input_source = 0u32
+        s.raw_throttle = clamp_f32(inp.kb_throttle, -1.0, 1.0)
+        s.raw_steer = clamp_f32(inp.kb_steer, -1.0, 1.0)
+        s.cmd_throttle = s.raw_throttle
+        s.cmd_steer = s.raw_steer
+    }
+
+    let gov = governor_profile(s.governor_level)
+    step_kart(mut s.player, s.cmd_throttle, s.cmd_steer, gov, s.track_mode)
+
+    // Friendly AI pace kart ("Bumble"): slightly gentler than 45% Cruiser so kids can pass!
+    let ai_gov = GovernorProfile { level: 1u32, pct: 40.0, max_fwd: 6.4, max_rev: 3.2, accel: 9.5 }
+    let (ai_t, ai_s, next_u) = compute_ai_controls(s.ai, s.ai_u, s.track_mode)
+    s.ai_u = next_u
+    step_kart(mut s.ai, ai_t, ai_s, ai_gov, s.track_mode)
+
+    // Soft kart-to-kart bumper separation
+    resolve_kart_bump(mut s.player, mut s.ai)
+
+    // Update camera state & orientation classification
+    update_camera(mut s.camera, s.player.x, s.player.y, s.player.yaw)
+    let (ocode, odot) = classify_orientation(s.player.yaw, s.camera.fwd_2d_x, s.camera.fwd_2d_y)
+    s.orient_code = ocode
+    s.orient_dot = odot
+
+    s.total_time = s.total_time + SIM_DT
+    s.tick_count = s.tick_count + 1u64
+}
+
+pub fn write_snapshot(s: GameState, mut out: [f32]) -> u32 {
+    if out.len() < SNAPSHOT_LEN {
+        return 0u32
+    }
+    let gov = governor_profile(s.governor_level)
+    out[0] = s.player.x
+    out[1] = s.player.y
+    out[2] = s.player.yaw
+    out[3] = s.player.speed
+    out[4] = s.player.steer_angle
+    out[5] = s.player.roll
+    out[6] = s.player.pitch
+    out[7] = if s.player.braking { 1.0 } else { 0.0 }
+    out[8] = s.player.bump_flash
+    out[9] = s.ai.x
+    out[10] = s.ai.y
+    out[11] = s.ai.yaw
+    out[12] = s.ai.speed
+    out[13] = s.ai.steer_angle
+    out[14] = s.ai.roll
+    out[15] = s.ai.pitch
+    out[16] = if s.ai.braking { 1.0 } else { 0.0 }
+    out[17] = s.ai.bump_flash
+    out[18] = s.cmd_throttle
+    out[19] = s.cmd_steer
+    out[20] = s.raw_throttle
+    out[21] = s.raw_steer
+    out[22] = s.orient_code.to_f32()
+    out[23] = s.orient_dot
+    out[24] = s.governor_level.to_f32()
+    out[25] = gov.pct
+    out[26] = gov.max_fwd
+    out[27] = s.camera.mode.to_f32()
+    out[28] = s.camera.eye_x
+    out[29] = s.camera.eye_y
+    out[30] = s.camera.eye_z
+    out[31] = s.camera.at_x
+    out[32] = s.camera.at_y
+    out[33] = s.camera.at_z
+    out[34] = s.camera.fov_deg
+    out[35] = s.player.laps.to_f32()
+    out[36] = s.player.cp_count.to_f32()
+    out[37] = s.player.lap_timer
+    out[38] = s.player.last_lap_time
+    out[39] = s.player.best_lap_time
+    out[40] = s.ai.laps.to_f32()
+    out[41] = s.track_mode.to_f32()
+    out[42] = s.player.wall_hits.to_f32()
+    out[43] = s.input_source.to_f32()
+    out[44] = s.total_time
+    out[45] = s.tick_count.to_f32()
+    out[46] = s.player.cp_mask.to_f32()
+    out[47] = 0.0
+    SNAPSHOT_LEN.to_u32()
+}

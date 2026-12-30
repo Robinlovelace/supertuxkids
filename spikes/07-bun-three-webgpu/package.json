@@ -1,0 +1,23 @@
+{
+  "name": "07-bun-three-webgpu",
+  "version": "0.1.0",
+  "description": "SuperKidsKarts Spike 7: Bun + TypeScript + Three.js r188 (WebGL2 default + optional WebGPU) RC kart trainer",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bun run scripts/serve.ts",
+    "build": "bun build index.html --outdir dist --minify --splitting",
+    "build:dev": "bun build index.html --outdir dist-dev --splitting",
+    "typecheck": "bun check",
+    "test": "bun test",
+    "smoke": "python3 scripts/smoke_test.py"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2"
+  }
+}
